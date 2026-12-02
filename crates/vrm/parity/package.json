@@ -1,0 +1,9 @@
+{
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@pixiv/three-vrm": "^3",
+    "@pixiv/three-vrm-animation": "^3",
+    "three": "*"
+  }
+}

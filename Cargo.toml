@@ -1,3 +1,15 @@
+[workspace]
+members = [".", "crates/vrm"]
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+module_name_repetitions = "allow"
+cast_precision_loss = "allow"
+missing_panics_doc = "allow"
+missing_errors_doc = "allow"
+similar_names = "allow"
+many_single_char_names = "allow"
+
 [package]
 name = "mikumate"
 version = "2.2.1"
@@ -5,18 +17,25 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0.105"
-bevy = { version = "0.20.1", default-features = false, features = ["3d", "ui", "jpeg"] }
-bevy_vrm1 = "0.11.1"
+bytemuck = { version = "1.25.2", features = ["derive"] }
 dirs = "7.0.0"
+glam = "0.33.12"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+log = "0.4.35"
+pollster = "1.0.3"
 rand = "0.10.4"
 raw-window-handle = "0.6"
 rfd = "0.18.0"
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "symphonia-vorbis", "symphonia-ogg", "symphonia-mp3", "symphonia-wav", "symphonia-pcm", "symphonia-aac", "symphonia-isomp4"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd"] }
+ab_glyph = "0.2.32"
+vrm = { path = "crates/vrm" }
+wgpu = "30.0.2"
+winit = "0.30.13"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-image = { version = "0.25", default-features = false, features = ["png"] }
 muda = "0.22.0"
 tray-icon = "0.27.0"
 
@@ -31,12 +50,8 @@ objc2-foundation = "0.3.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.14.0", features = ["randr"] }
 
-[lints.clippy]
-pedantic = { level = "warn", priority = -1 }
-# Bevy systems take many queries and their parameter types are inherently long.
-too_many_arguments = "allow"
-type_complexity = "allow"
-needless_pass_by_value = "allow"
+[lints]
+workspace = true
 
 [profile.dev]
 opt-level = 1
@@ -47,9 +62,8 @@ opt-level = 3
 debug = false
 
 [profile.release]
-# No LTO / single codegen unit: with them every CI build re-optimized all of Bevy at link
-# time (~17 min even with a warm dependency cache), for no measurable gain in a GPU-bound app.
 strip = true
+lto = "thin"
 
 [build-dependencies]
 winresource = "0.1.34"

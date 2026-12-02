@@ -1,172 +1,236 @@
 //! Speech bubble that follows the head, and the "no model loaded" hint.
+//!
+//! Both are drawn on the CPU (`tiny-skia` shapes, `ab_glyph` text) into small premultiplied
+//! RGBA images whenever their text changes; the renderer draws them as textured quads
+//! over the character. Metrics are logical pixels.
+
+// Pixel maths: values are small, non-negative and rounded on purpose.
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_possible_wrap)]
 
 use crate::assets::FONT;
-use crate::config::Config;
-use crate::desktop::{Desktop, Frame};
-use crate::mascot::{CursorPos, HitState, Mate, Model, Say};
-use bevy::prelude::*;
-use bevy::ui::UiGlobalTransform;
-use bevy_vrm1::prelude::HeadBoneEntity;
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont, point};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-const TEAL: Color = Color::srgb(0.224, 0.773, 0.733); // #39c5bb
-const INK: Color = Color::srgb(0.106, 0.231, 0.247); // #1b3b3f
+const TEAL: [u8; 3] = [0x39, 0xc5, 0xbb];
+const INK: [u8; 3] = [0x1b, 0x3b, 0x3f];
 
-#[derive(Component)]
-pub struct Bubble;
-#[derive(Component)]
-pub struct BubbleText;
-#[derive(Component)]
-pub struct BubbleTail;
-#[derive(Component)]
-pub struct Hint;
-
-pub fn setup(mut commands: Commands, mut fonts: ResMut<Assets<Font>>) {
-    let font = fonts.add(Font::from_bytes(FONT.to_vec()));
-    commands
-        .spawn((
-            Bubble,
-            Node {
-                position_type: PositionType::Absolute,
-                display: Display::None,
-                max_width: Val::Px(240.0),
-                padding: UiRect::axes(Val::Px(14.0), Val::Px(8.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(16.0)),
-                justify_content: JustifyContent::Center,
-                ..default()
-            },
-            BackgroundColor(Color::WHITE),
-            BorderColor::all(TEAL),
-            BoxShadow::new(Color::srgba(0.0, 0.0, 0.0, 0.18), Val::Px(0.0), Val::Px(3.0), Val::Px(0.0), Val::Px(10.0)),
-        ))
-        .with_children(|b| {
-            b.spawn((
-                BubbleText,
-                Text::new(""),
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(15.0), ..default() },
-                TextColor(INK),
-                TextLayout::justify(Justify::Center),
-            ));
-            b.spawn((
-                BubbleTail,
-                Node {
-                    position_type: PositionType::Absolute,
-                    bottom: Val::Px(-15.0),
-                    left: Val::Percent(50.0),
-                    margin: UiRect::left(Val::Px(-7.0)),
-                    ..default()
-                },
-                Text::new("▼"),
-                TextFont { font: font.clone().into(), font_size: FontSize::Px(14.0), ..default() },
-                TextColor(TEAL),
-            ));
-        });
-    commands
-        .spawn((
-            Hint,
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(50.0),
-                top: Val::Percent(40.0),
-                display: Display::None,
-                padding: UiRect::axes(Val::Px(26.0), Val::Px(18.0)),
-                border: UiRect::all(Val::Px(2.0)),
-                border_radius: BorderRadius::all(Val::Px(14.0)),
-                ..default()
-            },
-            UiTransform::from_translation(Val2::percent(-50.0, -50.0)),
-            BackgroundColor(Color::srgba(0.078, 0.157, 0.173, 0.92)),
-            BorderColor::all(TEAL),
-        ))
-        .with_child((
-            Text::new(
-                "No VRM model loaded yet.\nClick here to choose a Miku .vrm file\n(or put one in the \"models\" folder next to the app)",
-            ),
-            TextFont { font: font.into(), font_size: FontSize::Px(15.0), ..default() },
-            TextColor(Color::WHITE),
-            TextLayout::justify(Justify::Center),
-        ));
+/// A premultiplied RGBA image and the logical size it represents.
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+    /// Physical pixels per logical pixel it was drawn at.
+    pub scale: f32,
+    /// Anchor in logical px from the image's top-left (bubble: bottom centre of the body;
+    /// hint: centre).
+    pub anchor: (f32, f32),
+    /// The opaque body in logical px from the top-left: (x, y, w, h).
+    pub body: (f32, f32, f32, f32),
 }
 
-/// Show a new line (`cfg.bubbles` gates the bubble; voices are handled in `voice.rs`).
-pub fn show(mut says: MessageReader<Say>, cfg: Res<Config>, mut mate: ResMut<Mate>, mut text: Query<&mut Text, With<BubbleText>>) {
-    for s in says.read() {
-        if cfg.bubbles
-            && !s.text.is_empty()
-            && let Ok(mut t) = text.single_mut()
-        {
-            t.0.clone_from(&s.text);
-            mate.bubble_t = 3.2;
+impl Image {
+    #[must_use]
+    pub fn logical_size(&self) -> (f32, f32) {
+        (self.width as f32 / self.scale, self.height as f32 / self.scale)
+    }
+}
+
+fn font() -> FontRef<'static> {
+    FontRef::try_from_slice(FONT).expect("bundled font is valid")
+}
+
+/// `size` is the CSS-like font size (em) in physical px.
+fn px_scale(f: &FontRef<'_>, size: f32) -> PxScale {
+    let upem = f.units_per_em().unwrap_or(2048.0);
+    PxScale::from(size * f.height_unscaled() / upem)
+}
+
+/// Greedy word wrap at `max` px.
+fn wrap(text: &str, f: &FontRef<'_>, scale: PxScale, max: f32) -> Vec<(String, f32)> {
+    let sf = f.as_scaled(scale);
+    let width = |s: &str| {
+        let mut w = 0.0;
+        let mut prev = None;
+        for c in s.chars() {
+            let id = sf.glyph_id(c);
+            if let Some(p) = prev {
+                w += sf.kern(p, id);
+            }
+            w += sf.h_advance(id);
+            prev = Some(id);
+        }
+        w
+    };
+    let mut lines = Vec::new();
+    for para in text.split('\n') {
+        let mut line = String::new();
+        for word in para.split(' ') {
+            let candidate = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if !line.is_empty() && width(&candidate) > max {
+                lines.push(std::mem::take(&mut line));
+                word.clone_into(&mut line);
+            } else {
+                line = candidate;
+            }
+        }
+        lines.push(line);
+    }
+    lines.into_iter().map(|l| (width(&l), l)).map(|(w, l)| (l, w)).collect()
+}
+
+fn paint(rgb: [u8; 3], a: f32) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color(Color::from_rgba8(rgb[0], rgb[1], rgb[2], (a * 255.0).round().clamp(0.0, 255.0) as u8));
+    p.anti_alias = true;
+    p
+}
+
+fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Option<tiny_skia::Path> {
+    let r = r.min(w / 2.0).min(h / 2.0);
+    let k = 0.552_284_8 * r;
+    let mut pb = PathBuilder::new();
+    pb.move_to(x + r, y);
+    pb.line_to(x + w - r, y);
+    pb.cubic_to(x + w - r + k, y, x + w, y + r - k, x + w, y + r);
+    pb.line_to(x + w, y + h - r);
+    pb.cubic_to(x + w, y + h - r + k, x + w - r + k, y + h, x + w - r, y + h);
+    pb.line_to(x + r, y + h);
+    pb.cubic_to(x + r - k, y + h, x, y + h - r + k, x, y + h - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
+    pb.finish()
+}
+
+/// Composite text coverage (premultiplied source-over).
+fn draw_text(pm: &mut Pixmap, f: &FontRef<'_>, scale: PxScale, lines: &[(String, f32)], centre_x: f32, top: f32, rgb: [u8; 3]) {
+    let sf = f.as_scaled(scale);
+    let line_h = sf.height() + sf.line_gap();
+    let (w, h) = (pm.width(), pm.height());
+    let data = pm.data_mut();
+    for (i, (line, lw)) in lines.iter().enumerate() {
+        let mut x = centre_x - lw / 2.0;
+        let baseline = top + sf.ascent() + i as f32 * line_h;
+        let mut prev = None;
+        for c in line.chars() {
+            let id = sf.glyph_id(c);
+            if let Some(p) = prev {
+                x += sf.kern(p, id);
+            }
+            let g = id.with_scale_and_position(scale, point(x, baseline));
+            x += sf.h_advance(id);
+            prev = Some(id);
+            let Some(og) = f.outline_glyph(g) else { continue };
+            let b = og.px_bounds();
+            og.draw(|gx, gy, cov| {
+                let (px, py) = (b.min.x as i64 + i64::from(gx), b.min.y as i64 + i64::from(gy));
+                if px < 0 || py < 0 || px >= i64::from(w) || py >= i64::from(h) {
+                    return;
+                }
+                let idx = (py as usize * w as usize + px as usize) * 4;
+                let a = cov.clamp(0.0, 1.0);
+                for (k, ch) in rgb.iter().enumerate() {
+                    let d = f32::from(data[idx + k]);
+                    data[idx + k] = (f32::from(*ch) * a + d * (1.0 - a)).round() as u8;
+                }
+                let da = f32::from(data[idx + 3]);
+                data[idx + 3] = (255.0 * a + da * (1.0 - a)).round() as u8;
+            });
         }
     }
 }
 
-pub fn place_bubble(
-    time: Res<Time>,
-    mut mate: ResMut<Mate>,
-    model: Res<Model>,
-    cfg: Res<Config>,
-    desk: Res<Desktop>,
-    frame: Res<Frame>,
-    heads: Query<&HeadBoneEntity>,
-    gt: Query<&GlobalTransform>,
-    mut bubble: Query<(&mut Node, &ComputedNode, &mut BackgroundColor, &mut BorderColor, &mut BoxShadow), With<Bubble>>,
-    mut texts: Query<&mut TextColor, Or<(With<BubbleText>, With<BubbleTail>)>>,
-    tails: Query<(), With<BubbleTail>>,
-    text_entities: Query<Entity, Or<(With<BubbleText>, With<BubbleTail>)>>,
-) {
-    let Ok((mut node, computed, mut bg, mut border, mut shadow)) = bubble.single_mut() else { return };
-    let head = model.vrm.filter(|_| model.ready).and_then(|v| heads.get(v).ok()).and_then(|h| gt.get(h.0).ok());
-    if mate.bubble_t <= 0.0 || head.is_none() {
-        if node.display != Display::None {
-            node.display = Display::None;
-        }
-        return;
-    }
-    mate.bubble_t -= time.delta_secs();
-    let ppm = mate.ppm;
-    let Some(head) = head else { return };
-    // Head in desktop units (y down), then in window logical pixels.
-    let h = head.translation() * ppm;
-    let local = (Vec2::new(h.x, -h.y) - frame.0.min) * desk.primary().ui_scale;
-    let size = computed.size() * computed.inverse_scale_factor();
-    #[allow(clippy::cast_precision_loss)]
-    let top = local.y - cfg.size as f32 * 0.17;
-    node.display = Display::Flex;
-    node.left = Val::Px(local.x - size.x / 2.0);
-    node.top = Val::Px(top - size.y);
-    let a = (mate.bubble_t * 3.0).clamp(0.0, 1.0);
-    bg.0 = Color::WHITE.with_alpha(a);
-    *border = BorderColor::all(TEAL.with_alpha(a));
-    shadow.0[0].color = Color::srgba(0.0, 0.0, 0.0, 0.18 * a);
-    for e in &text_entities {
-        if let Ok(mut c) = texts.get_mut(e) {
-            c.0 = if tails.contains(e) { TEAL } else { INK }.with_alpha(a);
+/// The speech bubble: white rounded box, teal border, soft shadow, tail below.
+#[must_use]
+pub fn bubble(text: &str, scale: f32) -> Option<Image> {
+    let f = font();
+    let s = scale;
+    let fs = px_scale(&f, 15.0 * s);
+    let (pad_x, pad_y, border, radius, max_w) = (14.0 * s, 8.0 * s, 2.0 * s, 16.0 * s, 240.0 * s);
+    let lines = wrap(text, &f, fs, max_w - 2.0 * (pad_x + border));
+    let sf = f.as_scaled(fs);
+    let text_w = lines.iter().map(|l| l.1).fold(0.0, f32::max);
+    let text_h = lines.len() as f32 * (sf.height() + sf.line_gap()) - sf.line_gap();
+    let (bw, bh) = ((text_w + 2.0 * (pad_x + border)).ceil(), (text_h + 2.0 * (pad_y + border)).ceil());
+    let margin = 14.0 * s; // shadow blur room
+    let tail = 15.0 * s;
+    let (w, h) = ((bw + 2.0 * margin).ceil(), (bh + margin + tail.max(margin) + 3.0 * s).ceil());
+    let mut pm = Pixmap::new(w as u32, h as u32)?;
+    let (x0, y0) = (margin, margin);
+    // Shadow: a few widening translucent layers approximate the 10 px blur.
+    for i in 0..6 {
+        let g = i as f32 * 1.8 * s;
+        if let Some(p) = rounded(x0 - g, y0 + 3.0 * s - g, bw + 2.0 * g, bh + 2.0 * g, radius + g) {
+            pm.fill_path(&p, &paint([0, 0, 0], 0.18 / 6.0), FillRule::Winding, Transform::identity(), None);
         }
     }
+    let body = rounded(x0, y0, bw, bh, radius)?;
+    pm.fill_path(&body, &paint([255, 255, 255], 1.0), FillRule::Winding, Transform::identity(), None);
+    let inset = rounded(x0 + border / 2.0, y0 + border / 2.0, bw - border, bh - border, radius - border / 2.0)?;
+    pm.stroke_path(&inset, &paint(TEAL, 1.0), &Stroke { width: border, ..Stroke::default() }, Transform::identity(), None);
+    // Tail: a small teal triangle under the middle (the "▼" glyph of the old UI).
+    let cx = x0 + bw / 2.0;
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx - 6.5 * s, y0 + bh + 1.0 * s);
+    pb.line_to(cx + 6.5 * s, y0 + bh + 1.0 * s);
+    pb.line_to(cx, y0 + bh + 11.0 * s);
+    pb.close();
+    if let Some(p) = pb.finish() {
+        pm.fill_path(&p, &paint(TEAL, 1.0), FillRule::Winding, Transform::identity(), None);
+    }
+    draw_text(&mut pm, &f, fs, &lines, cx, y0 + border + pad_y, INK);
+    Some(Image {
+        width: pm.width(),
+        height: pm.height(),
+        rgba: pm.take(),
+        scale,
+        anchor: (cx / s, (y0 + bh) / s),
+        body: (x0 / s, y0 / s, bw / s, bh / s),
+    })
 }
 
-pub fn hint(
-    model: Res<Model>,
-    desk: Res<Desktop>,
-    frame: Res<Frame>,
-    cursor: Res<CursorPos>,
-    mut hit: ResMut<HitState>,
-    mut q: Query<(&mut Node, &ComputedNode, &UiGlobalTransform), With<Hint>>,
-) {
-    let Ok((mut node, computed, gt)) = q.single_mut() else { return };
-    let show = model.vrm.is_none();
-    let want = if show { Display::Flex } else { Display::None };
-    if node.display != want {
-        node.display = want;
-    }
-    // Window logical pixels → desktop units.
-    let s = computed.inverse_scale_factor();
-    let k = desk.primary().ui_scale;
-    let centre = frame.0.min + gt.translation * s / k;
-    let half = computed.size() * s / 2.0 / k;
-    let over = show && cursor.0.is_some_and(|c| (c - centre).abs().cmple(half).all());
-    if hit.over_hint != over {
-        hit.over_hint = over;
+pub const HINT: &str =
+    "No VRM model loaded yet.\nClick here to choose a Miku .vrm file\n(or put one in the \"models\" folder next to the app)";
+
+/// The "no model" panel: dark translucent rounded box with a teal border.
+#[must_use]
+pub fn hint(scale: f32) -> Option<Image> {
+    let f = font();
+    let s = scale;
+    let fs = px_scale(&f, 15.0 * s);
+    let (pad_x, pad_y, border, radius) = (26.0 * s, 18.0 * s, 2.0 * s, 14.0 * s);
+    let lines = wrap(HINT, &f, fs, f32::MAX);
+    let sf = f.as_scaled(fs);
+    let text_w = lines.iter().map(|l| l.1).fold(0.0, f32::max);
+    let text_h = lines.len() as f32 * (sf.height() + sf.line_gap()) - sf.line_gap();
+    let (bw, bh) = ((text_w + 2.0 * (pad_x + border)).ceil(), (text_h + 2.0 * (pad_y + border)).ceil());
+    let mut pm = Pixmap::new(bw as u32, bh as u32)?;
+    let body = rounded(0.0, 0.0, bw, bh, radius)?;
+    pm.fill_path(&body, &paint([20, 40, 44], 0.92), FillRule::Winding, Transform::identity(), None);
+    let inset = rounded(border / 2.0, border / 2.0, bw - border, bh - border, radius - border / 2.0)?;
+    pm.stroke_path(&inset, &paint(TEAL, 1.0), &Stroke { width: border, ..Stroke::default() }, Transform::identity(), None);
+    draw_text(&mut pm, &f, fs, &lines, bw / 2.0, border + pad_y, [255, 255, 255]);
+    Some(Image {
+        width: pm.width(),
+        height: pm.height(),
+        rgba: pm.take(),
+        scale,
+        anchor: (bw / 2.0 / s, bh / 2.0 / s),
+        body: (0.0, 0.0, bw / s, bh / s),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bubble_wraps_long_lines_and_keeps_its_width_limit() {
+        let short = super::bubble("Hi there! ♪", 1.0).unwrap();
+        let long = super::bubble("Don't forget to drink water! Take a little stretch break? La la la~", 1.0).unwrap();
+        assert!(long.body.2 <= 240.5, "max width: {}", long.body.2);
+        assert!(long.body.3 > short.body.3 * 1.5, "wrapped onto more lines");
+        // Something was drawn: opaque white body pixels exist.
+        assert!(short.rgba.chunks(4).any(|p| p == [255, 255, 255, 255]));
+        let h = super::hint(2.0).unwrap();
+        assert!((h.scale - 2.0).abs() < f32::EPSILON && h.width > 300);
     }
 }

@@ -1,11 +1,10 @@
 //! Persistent settings. The file name, location and keys match the Electron build
 //! (`<userData>/config.json`), so existing settings carry over after an update.
 
-use bevy::prelude::Resource;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-#[derive(Resource, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Config {
     pub model_path: Option<PathBuf>,

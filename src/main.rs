@@ -1,24 +1,31 @@
 //! `MikuMate`: a free Desktop Mate-style desktop mascot for any VRM model.
+//!
+//! winit window + wgpu renderer + the `vrm` crate (a Rust port of @pixiv/three-vrm).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod app;
 mod assets;
+mod character;
 mod config;
 mod desktop;
+mod geom;
 mod hit;
 mod mascot;
 mod menu;
 mod platform;
 mod ragdoll;
+mod render;
 mod selftest;
 mod ui;
 mod voice;
-mod vrm0;
 
-use bevy::prelude::*;
-use bevy::window::{CompositeAlphaMode, CursorOptions, PresentMode, WindowLevel};
-use bevy_vrm1::prelude::*;
-use desktop::{Desktop, Frame};
-use mascot::{CursorPos, HitState, Mate, Model, TestMode};
+use app::App;
+use desktop::Desktop;
+use std::sync::Arc;
+use winit::application::ApplicationHandler;
+use winit::event::{ElementState, MouseButton, WindowEvent};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
+use winit::window::{WindowAttributes, WindowId, WindowLevel};
 
 fn main() {
     #[cfg(windows)]
@@ -33,106 +40,173 @@ fn main() {
             }
         }
     }
+    init_logging();
+    install_crash_log();
     let test_dir = std::env::var_os("MIKU_TEST").map(std::path::PathBuf::from);
     let cfg = config::Config::load();
     let desk = Desktop::detect();
-    let (position, resolution) = desktop::initial_window(&desk, &cfg);
-
-    install_crash_log();
-    let mut app = App::new();
-    assets::register(&mut app);
-    app.add_plugins(
-        DefaultPlugins
-            .set(WindowPlugin {
-                primary_window: Some(Window {
-                    title: "MikuMate".into(),
-                    transparent: true,
-                    decorations: false,
-                    resizable: false,
-                    has_shadow: false,
-                    skip_taskbar: true,
-                    window_level: WindowLevel::AlwaysOnTop,
-                    position: WindowPosition::At(position),
-                    resolution,
-                    composite_alpha_mode: if cfg!(windows) {
-                        CompositeAlphaMode::PreMultiplied
-                    } else if cfg!(target_os = "macos") {
-                        CompositeAlphaMode::PostMultiplied
-                    } else {
-                        CompositeAlphaMode::Auto
-                    },
-                    present_mode: PresentMode::AutoVsync,
-                    ..default()
-                }),
-                primary_cursor_options: Some(CursorOptions { hit_test: false, ..default() }),
-                ..default()
-            })
-            .set(bevy::log::LogPlugin { filter: "wgpu=error,naga=warn,bevy_vrm1=warn".into(), custom_layer: log_file_layer, ..default() }),
-    )
-    .add_plugins((VrmPlugin, VrmaPlugin, menu::MenuPlugin, ragdoll::RagdollPlugin))
-    .insert_resource(ClearColor(Color::NONE))
-    .insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 600.0, ..default() })
-    .insert_resource(voice::Voices(voice::list(&cfg)))
-    .insert_resource(cfg)
-    .insert_resource(desk)
-    .insert_resource(TestMode(test_dir.is_some()))
-    .init_resource::<Frame>()
-    .init_resource::<CursorPos>()
-    .init_resource::<HitState>()
-    .init_resource::<hit::HitPatch>()
-    .init_resource::<Mate>()
-    .init_resource::<Model>()
-    .init_non_send::<voice::Audio>()
-    .add_message::<mascot::Cmd>()
-    .add_message::<mascot::Say>()
-    .add_observer(mascot::on_vrma_loaded)
-    .add_systems(Startup, (mascot::setup_scene, hit::setup, ui::setup))
-    .add_systems(
-        Update,
-        (
-            (
-                desktop::watch,
-                desktop::tweak,
-                poll_cursor,
-                ragdoll::input,
-                mascot::mouse_input,
-                mascot::handle_cmds,
-                mascot::behaviour,
-                ragdoll::simulate,
-                mascot::finish_loading,
-            )
-                .chain(),
-            (ui::show, voice::speak, voice::lip_sync, mascot::sync_transforms, mascot::apply_expressions, mascot::reverse_sit_clip).chain(),
-            (
-                desktop::place_window,
-                desktop::sync_camera,
-                hit::follow_cursor,
-                hit::evaluate,
-                ui::hint,
-                mascot::click_through,
-                ui::place_bubble,
-            )
-                .chain(),
-        )
-            .chain(),
-    );
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    app.add_systems(Last, mascot::trim_heap);
-    if let Some(dir) = test_dir {
-        app.insert_resource(selftest::Script::new(dir)).add_systems(Update, selftest::run.after(poll_cursor).before(ragdoll::input));
+    let event_loop = match EventLoop::new() {
+        Ok(l) => l,
+        Err(e) => {
+            log::error!("no event loop: {e}");
+            std::process::exit(1);
+        }
+    };
+    event_loop.set_control_flow(ControlFlow::Poll);
+    let mut handler = Handler { app: App::new(cfg, desk, test_dir), instance: None };
+    if let Err(e) = event_loop.run_app(&mut handler) {
+        log::error!("event loop: {e}");
     }
-    app.run();
+    let code = handler.app.exit.unwrap_or(0);
+    // Drop GPU resources before the window goes away.
+    handler.app.renderer = None;
+    std::process::exit(code);
 }
 
-/// `<settings folder>/mikumate.log`: this run's log (release builds have no console on
-/// Windows). The previous run's log is kept as `mikumate.prev.log`.
-fn log_file_layer(_app: &mut App) -> Option<bevy::log::BoxedLayer> {
+struct Handler {
+    app: App,
+    instance: Option<wgpu::Instance>,
+}
+
+impl ApplicationHandler for Handler {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.app.window.is_some() {
+            return;
+        }
+        let ((x, y), (w, h)) = desktop::initial_window(&self.app.desk, &self.app.cfg);
+        #[cfg_attr(not(any(windows, target_os = "macos")), allow(unused_mut))]
+        let mut attrs = WindowAttributes::default()
+            .with_title("MikuMate")
+            .with_transparent(true)
+            .with_decorations(false)
+            .with_resizable(false)
+            .with_window_level(WindowLevel::AlwaysOnTop)
+            .with_position(winit::dpi::PhysicalPosition::new(x, y))
+            .with_inner_size(winit::dpi::PhysicalSize::new(w, h));
+        #[cfg(windows)]
+        {
+            use winit::platform::windows::WindowAttributesExtWindows as _;
+            attrs = attrs.with_skip_taskbar(true).with_no_redirection_bitmap(true);
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use winit::platform::macos::WindowAttributesExtMacOS as _;
+            attrs = attrs.with_has_shadow(false);
+        }
+        let window = match event_loop.create_window(attrs) {
+            Ok(w) => Arc::new(w),
+            Err(e) => {
+                log::error!("cannot create the window: {e}");
+                self.app.exit = Some(1);
+                event_loop.exit();
+                return;
+            }
+        };
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(event_loop.owned_display_handle())));
+        let size = window.inner_size();
+        let renderer = instance
+            .create_surface(window.clone())
+            .map_err(anyhow::Error::from)
+            .and_then(|surface| render::Renderer::new(&instance, surface, size.width, size.height));
+        match renderer {
+            Ok(r) => self.app.renderer = Some(r),
+            Err(e) => {
+                log::error!("no GPU renderer: {e:#}");
+                self.app.exit = Some(1);
+                event_loop.exit();
+                return;
+            }
+        }
+        self.instance = Some(instance);
+        self.app.window = Some(window);
+        self.app.started();
+    }
+
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::RedrawRequested => {
+                self.app.tick();
+                if self.app.exit.is_some() {
+                    event_loop.exit();
+                }
+            }
+            WindowEvent::Resized(s) => {
+                if let Some(r) = self.app.renderer.as_mut() {
+                    r.resize(s.width, s.height);
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } if !self.app.testing() => {
+                let b = match button {
+                    MouseButton::Left => mascot::Button::Left,
+                    MouseButton::Right => mascot::Button::Right,
+                    MouseButton::Middle => mascot::Button::Middle,
+                    _ => return,
+                };
+                match state {
+                    ElementState::Pressed => self.app.buttons.press(b),
+                    ElementState::Released => self.app.buttons.release(b),
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        if let Some(w) = &self.app.window {
+            w.request_redraw();
+        }
+    }
+}
+
+/// Logs go to stderr and to `<settings folder>/mikumate.log` (release builds have no
+/// console on Windows). The previous run's log is kept as `mikumate.prev.log`.
+struct Logger {
+    file: Option<std::sync::Mutex<std::fs::File>>,
+}
+
+impl log::Log for Logger {
+    fn enabled(&self, m: &log::Metadata<'_>) -> bool {
+        let t = m.target();
+        if t.starts_with("wgpu") {
+            m.level() <= log::Level::Error
+        } else if t.starts_with("naga") || t.starts_with("symphonia") || t.starts_with("winit") {
+            m.level() <= log::Level::Warn
+        } else {
+            m.level() <= log::Level::Info
+        }
+    }
+
+    fn log(&self, r: &log::Record<'_>) {
+        if !self.enabled(r.metadata()) {
+            return;
+        }
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+        let line = format!("{secs:.3} {:5} {}: {}\n", r.level(), r.target(), r.args());
+        eprint!("{line}");
+        if let Some(f) = &self.file
+            && let Ok(mut f) = f.lock()
+        {
+            use std::io::Write as _;
+            let _ = f.write_all(line.as_bytes());
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn init_logging() {
     let dir = config::user_data_dir();
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("mikumate.log");
-    let _ = std::fs::rename(&path, dir.join("mikumate.prev.log"));
-    let file = std::fs::File::create(path).ok()?;
-    Some(Box::new(bevy::log::tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(file))))
+    let file = std::fs::create_dir_all(&dir).ok().and_then(|()| {
+        let path = dir.join("mikumate.log");
+        let _ = std::fs::rename(&path, dir.join("mikumate.prev.log"));
+        std::fs::File::create(path).ok()
+    });
+    let logger = Box::leak(Box::new(Logger { file: file.map(std::sync::Mutex::new) }));
+    if log::set_logger(logger).is_ok() {
+        log::set_max_level(log::LevelFilter::Info);
+    }
 }
 
 /// Append every panic (message, location, backtrace) to `<settings folder>/crash.log`.
@@ -155,9 +229,4 @@ fn install_crash_log() {
         }
         previous(info);
     }));
-}
-
-/// Cursor and display queries go through `AppKit` on macOS, which requires the main thread.
-fn poll_cursor(_main: NonSend<menu::MainThread>, cursor: ResMut<CursorPos>, test: Res<TestMode>) {
-    mascot::poll_cursor(cursor, test);
 }

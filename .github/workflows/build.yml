@@ -1,12 +1,13 @@
 name: Build & release
 
 # Every push and PR: build Windows + macOS in parallel.
+# The `rewrite` branch builds with its own dependency cache and never publishes.
 # A `v*` tag additionally publishes a GitHub release with both zips and SHA256SUMS once
 # both platform builds have finished.
 
 on:
   push:
-    branches: [main]
+    branches: [main, rewrite]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -45,7 +46,8 @@ jobs:
           targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: ${{ matrix.name }}
+          # Separate cache for the rewrite branch so it never evicts or pollutes main's.
+          shared-key: ${{ github.ref_name == 'rewrite' && 'rewrite-' || '' }}${{ matrix.name }}
       - name: Version
         id: ver
         shell: bash

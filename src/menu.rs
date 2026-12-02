@@ -4,11 +4,6 @@
 use crate::config::Config;
 use crate::mascot::Cmd;
 use crate::voice::Voices;
-use bevy::prelude::*;
-
-/// Ask for the context menu at the cursor.
-#[derive(Message, Clone, Copy)]
-pub struct OpenMenu;
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,40 +28,40 @@ pub const SIZES: [(&str, u32); 4] = [("Small", 260), ("Medium", 380), ("Large", 
 
 /// Apply a menu action. Shared by every platform so behaviour is identical.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-pub fn apply(action: Action, cfg: &mut Config, voices: &mut Voices, cmds: &mut MessageWriter<Cmd>, exit: &mut MessageWriter<AppExit>) {
+/// Returns `false` for Quit.
+pub fn apply(action: Action, cfg: &mut Config, voices: &mut Voices, cmds: &mut Vec<Cmd>) -> bool {
     match action {
         Action::Wave => {
-            cmds.write(Cmd::Wave);
+            cmds.push(Cmd::Wave);
         }
         Action::Dance => {
-            cmds.write(Cmd::Dance);
+            cmds.push(Cmd::Dance);
         }
         Action::Sit => {
-            cmds.write(Cmd::Sit);
+            cmds.push(Cmd::Sit);
         }
         Action::Bow => {
-            cmds.write(Cmd::Bow);
+            cmds.push(Cmd::Bow);
         }
         Action::Flip => {
-            cmds.write(Cmd::Flip);
+            cmds.push(Cmd::Flip);
         }
         Action::ToggleWalk => cfg.walk = !cfg.walk,
         Action::ToggleBubbles => cfg.bubbles = !cfg.bubbles,
         Action::ToggleMute => cfg.muted = !cfg.muted,
         Action::Size(s) => cfg.size = s,
         Action::LoadModel => {
-            cmds.write(Cmd::ChooseModel);
+            cmds.push(Cmd::ChooseModel);
         }
         Action::OpenVoices => open_folder(&cfg.voice_dir()),
         Action::ReloadVoices => voices.0 = crate::voice::list(cfg),
-        Action::Quit => {
-            exit.write(AppExit::Success);
-        }
+        Action::Quit => return false,
     }
     if matches!(action, Action::ToggleWalk | Action::ToggleBubbles | Action::ToggleMute | Action::Size(_)) {
         cfg.save();
-        cmds.write(Cmd::ConfigChanged);
+        cmds.push(Cmd::ConfigChanged);
     }
+    true
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
@@ -82,34 +77,17 @@ fn open_folder(dir: &std::path::Path) {
     let _ = std::process::Command::new(opener).arg(dir).spawn();
 }
 
-/// The file dialog is modal and must run on the main thread (macOS requirement),
-/// hence the `NonSend` marker parameter.
-pub fn choose_model(_main_thread: NonSend<MainThread>, mut want: ResMut<WantDialog>, mut out: MessageWriter<Cmd>) {
-    if !std::mem::take(&mut want.0) {
-        return;
-    }
-    if let Some(path) = rfd::FileDialog::new().set_title("Choose a VRM model").add_filter("VRM", &["vrm"]).pick_file() {
-        out.write(Cmd::LoadModel(path));
-    }
+/// The modal model file dialog (call on the main thread; macOS requires it).
+#[must_use]
+pub fn choose_model() -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new().set_title("Choose a VRM model").add_filter("VRM", &["vrm"]).pick_file()
 }
-
-/// Set by `Cmd::ChooseModel`; the dialog system cannot read and write `Cmd` itself.
-#[derive(Resource, Default)]
-pub struct WantDialog(pub bool);
-
-/// Zero-sized marker that pins systems to the main thread.
-#[derive(Default)]
-pub struct MainThread;
 
 #[cfg(any(windows, target_os = "macos"))]
 mod native {
-    use super::{Action, OpenMenu, SIZES, apply};
+    use super::{Action, SIZES};
     use crate::assets::ICON_PNG;
     use crate::config::Config;
-    use crate::mascot::Cmd;
-    use crate::voice::Voices;
-    use bevy::prelude::*;
-    use bevy::window::{PrimaryWindow, RawHandleWrapper};
     use muda::{CheckMenuItem, ContextMenu, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
     use std::collections::HashMap;
 
@@ -123,111 +101,112 @@ mod native {
         _tray: Option<tray_icon::TrayIcon>,
     }
 
-    pub fn setup(world: &mut World) {
-        let cfg = world.resource::<Config>().clone();
-        let menu = Menu::new();
-        let mut actions = HashMap::new();
-        let mut item = |label: &str, a: Action| {
-            let i = MenuItem::new(label, true, None);
-            actions.insert(i.id().clone(), a);
-            i
-        };
-        let items = [
-            item("Wave", Action::Wave),
-            item("Dance", Action::Dance),
-            item("Sit down", Action::Sit),
-            item("Bow", Action::Bow),
-            item("Backflip", Action::Flip),
-        ];
-        let load = item("Load VRM model…", Action::LoadModel);
-        let voices = item("Open voice folder", Action::OpenVoices);
-        let reload = item("Reload voices", Action::ReloadVoices);
-        let quit = item("Quit MikuMate", Action::Quit);
-        let check = |label: &str, on: bool, a: Action, actions: &mut HashMap<MenuId, Action>| {
-            let c = CheckMenuItem::new(label, true, on, None);
-            actions.insert(c.id().clone(), a);
-            c
-        };
-        let walk = check("Walk around", cfg.walk, Action::ToggleWalk, &mut actions);
-        let bubbles = check("Speech bubbles", cfg.bubbles, Action::ToggleBubbles, &mut actions);
-        let mute = check("Mute voice", cfg.muted, Action::ToggleMute, &mut actions);
-        let size_menu = Submenu::new("Size", true);
-        let mut sizes = Vec::new();
-        for (label, s) in SIZES {
-            let c = check(label, cfg.size == s, Action::Size(s), &mut actions);
-            let _ = size_menu.append(&c);
-            sizes.push((s, c));
-        }
-        for i in &items {
-            let _ = menu.append(i);
-        }
-        let sep = || PredefinedMenuItem::separator();
-        let _ = menu.append_items(&[&sep(), &walk, &bubbles, &mute, &size_menu, &sep(), &load, &voices, &reload, &sep(), &quit]);
-
-        let tray = image::load_from_memory(ICON_PNG).ok().and_then(|img| {
-            let img = img
-                .resize(
-                    if cfg!(target_os = "macos") { 36 } else { 32 },
-                    if cfg!(target_os = "macos") { 36 } else { 32 },
-                    image::imageops::FilterType::Lanczos3,
-                )
-                .to_rgba8();
-            let (w, h) = img.dimensions();
-            let icon = tray_icon::Icon::from_rgba(img.into_raw(), w, h).ok()?;
-            tray_icon::TrayIconBuilder::new().with_tooltip("MikuMate").with_icon(icon).with_menu(Box::new(menu.clone())).build().ok()
-        });
-        world.insert_non_send(NativeMenu { menu, actions, walk, bubbles, mute, sizes, _tray: tray });
-    }
-
-    pub fn popup(mut reader: MessageReader<OpenMenu>, menu: NonSend<NativeMenu>, windows: Query<&RawHandleWrapper, With<PrimaryWindow>>) {
-        if reader.read().count() == 0 {
-            return;
-        }
-        let Ok(handle) = windows.single() else { return };
-        match handle.get_window_handle() {
-            #[cfg(windows)]
-            raw_window_handle::RawWindowHandle::Win32(h) => {
-                // SAFETY: the HWND belongs to our live winit window; called on the main thread.
-                unsafe { menu.menu.show_context_menu_for_hwnd(h.hwnd.get(), None) };
+    impl NativeMenu {
+        /// Build the context menu and the tray icon (after the event loop has started).
+        pub fn new(cfg: &Config) -> Self {
+            let menu = Menu::new();
+            let mut actions = HashMap::new();
+            let mut item = |label: &str, a: Action| {
+                let i = MenuItem::new(label, true, None);
+                actions.insert(i.id().clone(), a);
+                i
+            };
+            let items = [
+                item("Wave", Action::Wave),
+                item("Dance", Action::Dance),
+                item("Sit down", Action::Sit),
+                item("Bow", Action::Bow),
+                item("Backflip", Action::Flip),
+            ];
+            let load = item("Load VRM model…", Action::LoadModel);
+            let voices = item("Open voice folder", Action::OpenVoices);
+            let reload = item("Reload voices", Action::ReloadVoices);
+            let quit = item("Quit MikuMate", Action::Quit);
+            let check = |label: &str, on: bool, a: Action, actions: &mut HashMap<MenuId, Action>| {
+                let c = CheckMenuItem::new(label, true, on, None);
+                actions.insert(c.id().clone(), a);
+                c
+            };
+            let walk = check("Walk around", cfg.walk, Action::ToggleWalk, &mut actions);
+            let bubbles = check("Speech bubbles", cfg.bubbles, Action::ToggleBubbles, &mut actions);
+            let mute = check("Mute voice", cfg.muted, Action::ToggleMute, &mut actions);
+            let size_menu = Submenu::new("Size", true);
+            let mut sizes = Vec::new();
+            for (label, s) in SIZES {
+                let c = check(label, cfg.size == s, Action::Size(s), &mut actions);
+                let _ = size_menu.append(&c);
+                sizes.push((s, c));
             }
-            #[cfg(target_os = "macos")]
-            raw_window_handle::RawWindowHandle::AppKit(h) => {
-                // SAFETY: the NSView belongs to our live winit window; called on the main thread.
-                unsafe { menu.menu.show_context_menu_for_nsview(h.ns_view.as_ptr(), None) };
+            for i in &items {
+                let _ = menu.append(i);
             }
-            _ => {}
-        }
-    }
+            let sep = || PredefinedMenuItem::separator();
+            let _ = menu.append_items(&[&sep(), &walk, &bubbles, &mute, &size_menu, &sep(), &load, &voices, &reload, &sep(), &quit]);
 
-    pub fn poll(
-        menu: NonSend<NativeMenu>,
-        mut cfg: ResMut<Config>,
-        mut voices: ResMut<Voices>,
-        mut cmds: MessageWriter<Cmd>,
-        mut exit: MessageWriter<AppExit>,
-    ) {
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if let Some(&a) = menu.actions.get(&ev.id) {
-                apply(a, &mut cfg, &mut voices, &mut cmds, &mut exit);
+            let tray = image::load_from_memory(ICON_PNG).ok().and_then(|img| {
+                let side = if cfg!(target_os = "macos") { 36 } else { 32 };
+                let img = img.resize(side, side, image::imageops::FilterType::Lanczos3).to_rgba8();
+                let (w, h) = img.dimensions();
+                let icon = tray_icon::Icon::from_rgba(img.into_raw(), w, h).ok()?;
+                tray_icon::TrayIconBuilder::new().with_tooltip("MikuMate").with_icon(icon).with_menu(Box::new(menu.clone())).build().ok()
+            });
+            Self { menu, actions, walk, bubbles, mute, sizes, _tray: tray }
+        }
+
+        /// Show the context menu at the cursor over our window.
+        pub fn popup(&self, handle: raw_window_handle::RawWindowHandle) {
+            match handle {
+                #[cfg(windows)]
+                raw_window_handle::RawWindowHandle::Win32(h) => {
+                    // SAFETY: the HWND belongs to our live winit window; called on the main thread.
+                    unsafe { self.menu.show_context_menu_for_hwnd(h.hwnd.get(), None) };
+                }
+                #[cfg(target_os = "macos")]
+                raw_window_handle::RawWindowHandle::AppKit(h) => {
+                    // SAFETY: the NSView belongs to our live winit window; called on the main thread.
+                    unsafe { self.menu.show_context_menu_for_nsview(h.ns_view.as_ptr(), None) };
+                }
+                _ => {}
             }
         }
-        // Keep check marks in sync with the config (muda toggles them itself on click,
-        // radio behaviour for sizes is ours).
-        menu.walk.set_checked(cfg.walk);
-        menu.bubbles.set_checked(cfg.bubbles);
-        menu.mute.set_checked(cfg.muted);
-        for (s, c) in &menu.sizes {
-            c.set_checked(cfg.size == *s);
+
+        /// Actions clicked since the last call; also keeps check marks in sync.
+        pub fn poll(&self, cfg: &Config) -> Vec<Action> {
+            let mut out = Vec::new();
+            while let Ok(ev) = MenuEvent::receiver().try_recv() {
+                if let Some(&a) = self.actions.get(&ev.id) {
+                    out.push(a);
+                }
+            }
+            self.walk.set_checked(cfg.walk);
+            self.bubbles.set_checked(cfg.bubbles);
+            self.mute.set_checked(cfg.muted);
+            for (s, c) in &self.sizes {
+                c.set_checked(cfg.size == *s);
+            }
+            out
         }
     }
 }
 
-pub struct MenuPlugin;
+#[cfg(any(windows, target_os = "macos"))]
+pub use native::NativeMenu;
 
-impl Plugin for MenuPlugin {
-    fn build(&self, app: &mut App) {
-        app.add_message::<OpenMenu>().init_resource::<WantDialog>().insert_non_send(MainThread).add_systems(Update, choose_model);
-        #[cfg(any(windows, target_os = "macos"))]
-        app.add_systems(Startup, native::setup).add_systems(Update, (native::popup, native::poll));
+/// No native context menu on Linux (development platform).
+#[cfg(not(any(windows, target_os = "macos")))]
+pub struct NativeMenu;
+
+#[cfg(not(any(windows, target_os = "macos")))]
+impl NativeMenu {
+    pub fn new(_cfg: &Config) -> Self {
+        Self
+    }
+
+    #[allow(clippy::unused_self)]
+    pub fn popup(&self, _handle: raw_window_handle::RawWindowHandle) {}
+
+    #[allow(clippy::unused_self)]
+    pub fn poll(&self, _cfg: &Config) -> Vec<Action> {
+        Vec::new()
     }
 }
