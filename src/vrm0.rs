@@ -107,7 +107,7 @@ fn slim_morphs(gltf: &mut Value) -> bool {
         if count == 0 {
             continue;
         }
-        let keep: Vec<usize> = used.get(&mi).map(|s| s.iter().copied().filter(|i| *i < count).collect()).unwrap_or_default();
+        let keep: Vec<usize> = used.get(&mi).map_or_else(Vec::new, |s| s.iter().copied().filter(|i| *i < count).collect());
         if keep.len() == count {
             continue;
         }
