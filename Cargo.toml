@@ -47,8 +47,8 @@ opt-level = 3
 debug = false
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
+# No LTO / single codegen unit: with them every CI build re-optimized all of Bevy at link
+# time (~17 min even with a warm dependency cache), for no measurable gain in a GPU-bound app.
 strip = true
 
 [build-dependencies]
