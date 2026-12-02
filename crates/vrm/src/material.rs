@@ -34,7 +34,7 @@ pub enum OutlineWidthMode {
     ScreenCoordinates,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Wrap {
     Repeat,
     Clamp,
@@ -42,7 +42,7 @@ pub enum Wrap {
 }
 
 /// A glTF sampler.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Sampler {
     pub wrap_s: Wrap,
     pub wrap_t: Wrap,

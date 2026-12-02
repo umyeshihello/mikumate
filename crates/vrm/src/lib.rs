@@ -248,12 +248,15 @@ impl Vrm {
         }
     }
 
-    /// Joint matrices (`bone.matrixWorld * boneInverse`) for skin `skin`, relative to the
-    /// mesh node's world (three binds skinned meshes in "attached" mode).
+    /// Skinning matrices for draw item `draw` (`bone.matrixWorld * boneInverse *
+    /// bindMatrix`); a skinned vertex's world position is `Σ wᵢ · Mᵢ · p`.
     #[must_use]
-    pub fn joint_matrices(&self, skin: usize, mesh_node: scene::NodeId) -> Vec<Mat4> {
-        let s = &self.model.skins[skin];
-        let inv_mesh = self.model.scene.nodes[mesh_node].world.inverse();
-        s.joints.iter().zip(&s.inverse_bind_matrices).map(|(&j, ibm)| inv_mesh * self.model.scene.nodes[j].world * *ibm).collect()
+    pub fn joint_matrices(&self, draw: usize) -> Vec<Mat4> {
+        let m = &self.model;
+        let d = &m.draws[draw];
+        match m.scene.nodes[d.node].skin.and_then(|s| m.skins.get(s)) {
+            Some(s) => s.joints.iter().zip(&s.inverse_bind_matrices).map(|(&j, ibm)| m.scene.nodes[j].world * *ibm * d.bind).collect(),
+            None => vec![m.scene.nodes[d.node].world],
+        }
     }
 }

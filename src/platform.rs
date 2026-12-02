@@ -7,7 +7,8 @@
 //! physical pixels of the virtual screen on Windows and X11, points relative to the
 //! primary display's top-left on macOS.
 
-use bevy::math::{Rect, Vec2};
+use crate::geom::Rect;
+use glam::Vec2;
 
 /// One display, in desktop units.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -245,7 +246,7 @@ mod imp {
 
     pub fn tweak_window(_handle: raw_window_handle::RawWindowHandle) {}
 
-    /// Unused: on X11 the window is moved through Bevy (see `desktop::place_window`).
+    /// Unused: on X11 the window is moved through winit (see `desktop::place_window`).
     pub fn move_window(_handle: raw_window_handle::RawWindowHandle, _r: Rect, _resize: bool) {}
 }
 

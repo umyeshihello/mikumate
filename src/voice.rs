@@ -7,15 +7,14 @@
 
 use crate::config::Config;
 use crate::mascot::{Mate, Say};
-use bevy::prelude::*;
 use rodio::Source;
 use std::path::PathBuf;
 use std::time::Instant;
 
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct Voices(pub Vec<(String, PathBuf)>);
 
-/// Audio output lives on the main thread (`cpal` streams are not `Send` everywhere).
+/// Audio output (opened on first use).
 #[derive(Default)]
 pub struct Audio {
     sink: Option<rodio::MixerDeviceSink>,
@@ -61,8 +60,8 @@ fn envelope(channels: u16, rate: u32, samples: &[f32]) -> Vec<f32> {
         .collect()
 }
 
-pub fn speak(mut says: MessageReader<Say>, cfg: Res<Config>, voices: Res<Voices>, mut audio: NonSendMut<Audio>) {
-    for s in says.read() {
+pub fn speak(says: &[Say], cfg: &Config, voices: &Voices, audio: &mut Audio) {
+    for s in says {
         let pool: Vec<&PathBuf> = voices.0.iter().filter(|(c, _)| *c == s.cat).map(|(_, p)| p).collect();
         if cfg.muted || pool.is_empty() {
             continue;
@@ -71,7 +70,7 @@ pub fn speak(mut says: MessageReader<Say>, cfg: Res<Config>, voices: Res<Voices>
         let (channels, rate, samples) = match decode(path) {
             Ok(d) => d,
             Err(e) => {
-                warn!("voice failed {}: {e}", path.display());
+                log::warn!("voice failed {}: {e}", path.display());
                 continue;
             }
         };
@@ -79,7 +78,7 @@ pub fn speak(mut says: MessageReader<Say>, cfg: Res<Config>, voices: Res<Voices>
             match rodio::DeviceSinkBuilder::open_default_sink() {
                 Ok(sink) => audio.sink = Some(sink),
                 Err(e) => {
-                    warn!("no audio output: {e}");
+                    log::warn!("no audio output: {e}");
                     continue;
                 }
             }
@@ -95,7 +94,7 @@ pub fn speak(mut says: MessageReader<Say>, cfg: Res<Config>, voices: Res<Voices>
     }
 }
 
-pub fn lip_sync(mut mate: ResMut<Mate>, audio: NonSend<Audio>) {
+pub fn lip_sync(mate: &mut Mate, audio: &Audio) {
     let level = audio.started.and_then(|t| {
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let i = (t.elapsed().as_secs_f32() * 60.0) as usize;

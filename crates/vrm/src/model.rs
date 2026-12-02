@@ -38,7 +38,56 @@ pub struct Primitive {
     pub triangles: bool,
 }
 
+fn gather<T: Copy>(v: &mut Vec<T>, keep: &[u32]) {
+    *v = keep.iter().map(|&i| v[i as usize]).collect();
+}
+
 impl Primitive {
+    /// `VRMUtils.removeUnnecessaryVertices`: keep only the vertices the indices use
+    /// (converted models often give every primitive the whole shared vertex buffer).
+    pub fn remove_unnecessary_vertices(&mut self) {
+        let Some(indices) = self.indices.as_mut() else { return };
+        let n = self.positions.len();
+        let mut remap = vec![u32::MAX; n];
+        let mut keep: Vec<u32> = Vec::new();
+        for i in indices.iter_mut() {
+            let Some(r) = remap.get_mut(*i as usize) else { return };
+            if *r == u32::MAX {
+                *r = u32::try_from(keep.len()).unwrap_or(u32::MAX);
+                keep.push(*i);
+            }
+            *i = *r;
+        }
+        if keep.len() == n {
+            return;
+        }
+        gather(&mut self.positions, &keep);
+        gather(&mut self.normals, &keep);
+        for v in [self.uvs.as_mut()].into_iter().flatten() {
+            gather(v, &keep);
+        }
+        if let Some(v) = self.colors.as_mut() {
+            gather(v, &keep);
+        }
+        if let Some(v) = self.joints.as_mut() {
+            gather(v, &keep);
+        }
+        if let Some(v) = self.weights.as_mut() {
+            gather(v, &keep);
+        }
+        for t in &mut self.targets {
+            gather(&mut t.positions, &keep);
+            if let Some(v) = t.normals.as_mut() {
+                gather(v, &keep);
+            }
+        }
+    }
+
+    /// Drop vertex data once a renderer has uploaded it (keeps the draw structure).
+    pub fn release(&mut self) {
+        *self = Self { material: self.material, triangles: self.triangles, ..Self::default() };
+    }
+
     #[must_use]
     pub fn vertex_count(&self) -> usize {
         self.positions.len()
@@ -78,6 +127,9 @@ pub struct DrawItem {
     /// `mesh.renderOrder`.
     pub render_order: i32,
     pub visible: bool,
+    /// `SkinnedMesh.bindMatrix`: the node's world matrix at load time (three binds
+    /// skinned meshes to it; `joint.world * inverseBind * bind` skins a vertex).
+    pub bind: Mat4,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -271,7 +323,8 @@ impl Model {
                 let targets = p.targets.len();
                 let mut morph_weights = self.meshes[mesh].weights.clone();
                 morph_weights.resize(targets, 0.0);
-                self.draws.push(DrawItem { node, mesh, primitive, materials, morph_weights, render_order, visible: true });
+                let bind = self.scene.nodes[node].world;
+                self.draws.push(DrawItem { node, mesh, primitive, materials, morph_weights, render_order, visible: true, bind });
             }
         }
         Ok(())
@@ -318,6 +371,13 @@ impl Model {
     pub fn release_images(&mut self) {
         for img in &mut self.images {
             img.rgba = Vec::new();
+        }
+    }
+
+    /// Release CPU-side vertex data once a renderer has uploaded it.
+    pub fn release_meshes(&mut self) {
+        for m in &mut self.meshes {
+            m.primitives.iter_mut().for_each(Primitive::release);
         }
     }
 }
@@ -373,6 +433,7 @@ fn read_primitive(gltf: &Gltf, p: &Value) -> Result<Primitive> {
         };
         prim.targets.push(MorphTarget { positions, normals });
     }
+    prim.remove_unnecessary_vertices();
     Ok(prim)
 }
 
@@ -391,4 +452,25 @@ fn compute_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
         n[c] += f;
     }
     n.into_iter().map(|v| v.normalize_or(Vec3::Y).to_array()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn removes_vertices_the_indices_do_not_use() {
+        let mut p = Primitive {
+            positions: vec![[0.0; 3], [1.0; 3], [2.0; 3], [3.0; 3]],
+            normals: vec![[0.0, 1.0, 0.0]; 4],
+            indices: Some(vec![3, 1, 3]),
+            targets: vec![MorphTarget { positions: vec![[0.0; 3], [10.0; 3], [20.0; 3], [30.0; 3]], normals: None }],
+            triangles: true,
+            ..Primitive::default()
+        };
+        p.remove_unnecessary_vertices();
+        assert_eq!(p.positions, vec![[3.0; 3], [1.0; 3]]);
+        assert_eq!(p.indices, Some(vec![0, 1, 0]));
+        assert_eq!(p.targets[0].positions, vec![[30.0; 3], [10.0; 3]]);
+    }
 }

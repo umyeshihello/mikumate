@@ -311,7 +311,7 @@ pub struct Action {
 impl Action {
     #[must_use]
     pub fn finished(&self, clips: &[Clip]) -> bool {
-        !self.looping && self.time >= clips[self.clip].duration
+        !self.looping && if self.speed < 0.0 { self.time <= 0.0 } else { self.time >= clips[self.clip].duration }
     }
 }
 
@@ -367,7 +367,7 @@ impl Mixer {
             if a.looping && d > 0.0 {
                 a.time = a.time.rem_euclid(d);
             } else {
-                a.time = a.time.min(d);
+                a.time = a.time.clamp(0.0, d);
             }
             if a.fade_duration > 0.0 {
                 a.fade_time = (a.fade_time + delta).min(a.fade_duration);

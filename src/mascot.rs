@@ -6,22 +6,16 @@
 //! units via `ppm`. The VRM itself is never scaled: spring-bone hair physics works in
 //! world units and breaks when the model is scaled up to pixels.
 
-use crate::assets::{self, ANIMS, AnimKey, MemDir};
+use crate::character::Character;
 use crate::config::Config;
 use crate::desktop::Desktop;
-use crate::vrm0;
-use bevy::animation::{AnimationPlayer, RepeatAnimation};
-use bevy::camera::ScalingMode;
-use bevy::prelude::*;
-use bevy::window::CursorOptions;
-use bevy_vrm1::prelude::*;
+use glam::Vec2;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
 
 /// Commands from the menu, tray, double-click, and self-test.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-#[derive(Message, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Cmd {
     Wave,
     Dance,
@@ -34,33 +28,19 @@ pub enum Cmd {
 }
 
 /// A line to show in the bubble and, if a matching voice file exists, to speak.
-#[derive(Message, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct Say {
     /// Line category (`greet`, `click`, ...); voice files are matched on it.
     pub cat: String,
     pub text: String,
 }
 
-/// Global cursor in desktop units, y down. `None` when unknown.
-#[derive(Resource, Default, Clone, Copy)]
-pub struct CursorPos(pub Option<Vec2>);
-
 /// Whether the cursor is over an opaque pixel of the character (from `hit.rs`).
-#[derive(Resource, Default)]
+#[derive(Default)]
 pub struct HitState {
     pub over_char: bool,
     pub over_hint: bool,
 }
-
-/// True while running the scripted self-test.
-#[derive(Resource, Default, Clone, Copy)]
-pub struct TestMode(pub bool);
-
-#[derive(Component)]
-pub struct MainCamera;
-
-#[derive(Component)]
-pub struct GazeTarget;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum State {
@@ -78,20 +58,6 @@ pub enum State {
     Ragdoll,
 }
 
-/// The loaded model and its animation entities.
-#[derive(Resource, Default)]
-pub struct Model {
-    pub vrm: Option<Entity>,
-    pub anims: HashMap<&'static str, Entity>,
-    pub loaded_anims: usize,
-    pub ready: bool,
-    pub measured: bool,
-    pub title: String,
-    pub generation: u32,
-    pub sit_ratio: f32,
-}
-
-#[derive(Resource)]
 pub struct Mate {
     pub state: State,
     pub state_time: f32,
@@ -116,7 +82,6 @@ pub struct Mate {
     pub hips_sit: f32,
     pub current: &'static str,
     pub once_left: Option<f32>,
-    pub reverse_sit: bool,
     pub click_count: u32,
     pub click_reset: f32,
     pub last_click: Option<(f64, Vec2)>,
@@ -150,7 +115,6 @@ impl Default for Mate {
             hips_sit: 0.5,
             current: "",
             once_left: None,
-            reverse_sit: false,
             click_count: 0,
             click_reset: 0.0,
             last_click: None,
@@ -201,19 +165,11 @@ fn expr(pairs: &[(&'static str, f32)]) -> HashMap<&'static str, f32> {
     pairs.iter().copied().collect()
 }
 
-/// Everything a behaviour step may need to touch.
-pub struct Ctx<'a, 'cw, 'cs, 'qw, 'qs, 'mw> {
-    pub commands: &'a mut Commands<'cw, 'cs>,
-    pub model: &'a Model,
-    pub durations: &'a Query<'qw, 'qs, &'static VrmaDuration>,
-    pub say: &'a mut MessageWriter<'mw, Say>,
-}
-
-impl Ctx<'_, '_, '_, '_, '_, '_> {
-    fn duration(&self, key: &str) -> Option<f32> {
-        let e = self.model.anims.get(key)?;
-        self.durations.get(*e).ok().map(|d| d.0.as_secs_f32())
-    }
+/// Everything a behaviour step may need to touch: the character (clips) and the lines
+/// to say this frame.
+pub struct Ctx<'a> {
+    pub ch: &'a mut Character,
+    pub say: &'a mut Vec<Say>,
 }
 
 impl Mate {
@@ -223,29 +179,26 @@ impl Mate {
     }
 
     /// Start a clip. `once` clips report completion through `once_left`.
-    pub fn play(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, name: &'static str, once: bool, fade: f32) -> bool {
-        let Some(&entity) = cx.model.anims.get(name) else { return false };
+    pub fn play(&mut self, cx: &mut Ctx<'_>, name: &'static str, once: bool, fade: f32) -> bool {
+        if !cx.ch.has(name) {
+            return false;
+        }
         if self.current == name && !once && self.once_left.is_none() {
             return true;
         }
-        cx.commands.trigger(PlayVrma {
-            vrma: entity,
-            repeat: if once { RepeatAnimation::Never } else { RepeatAnimation::Forever },
-            transition_duration: Duration::from_secs_f32(fade),
-            reset_spring_bones: false,
-        });
+        cx.ch.play(name, once, fade);
         self.current = name;
-        self.once_left = if once { cx.duration(name) } else { None };
+        self.once_left = if once { cx.ch.duration(name) } else { None };
         true
     }
 
-    pub fn say(cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, cat: &str) {
+    pub fn say(cx: &mut Ctx<'_>, cat: &str) {
         let pool = lines(cat);
         let text = if pool.is_empty() { cat.to_owned() } else { pick(pool).to_owned() };
-        cx.say.write(Say { cat: cat.to_owned(), text });
+        cx.say.push(Say { cat: cat.to_owned(), text });
     }
 
-    pub fn go_idle(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>) {
+    pub fn go_idle(&mut self, cx: &mut Ctx<'_>) {
         self.set_state(State::Idle);
         self.facing_goal = 0.0;
         self.play(cx, if rnd() < 0.8 { "idle" } else { "idle2" }, false, 0.35);
@@ -254,7 +207,7 @@ impl Mate {
         self.dance_left = None;
     }
 
-    pub fn emote(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, name: &'static str, line: Option<&str>, ex: HashMap<&'static str, f32>) {
+    pub fn emote(&mut self, cx: &mut Ctx<'_>, name: &'static str, line: Option<&str>, ex: HashMap<&'static str, f32>) {
         let dance = DANCES.contains(&name);
         self.set_state(if dance { State::Dance } else { State::Emote });
         self.facing_goal = 0.0;
@@ -266,8 +219,8 @@ impl Mate {
         }
     }
 
-    pub fn sit_down(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>) {
-        if !cx.model.anims.contains_key("sit") {
+    pub fn sit_down(&mut self, cx: &mut Ctx<'_>) {
+        if !cx.ch.has("sit") {
             return;
         }
         self.set_state(State::SittingDown);
@@ -277,14 +230,14 @@ impl Mate {
         Self::say(cx, "sit");
     }
 
-    /// Stand up by playing the sit clip backwards (applied in `reverse_sit_clip`).
-    pub fn stand_up(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>) {
-        self.reverse_sit = true;
-        self.once_left = cx.duration("sit").map(|d| d / 1.3);
+    /// Stand up by playing the sit clip backwards.
+    pub fn stand_up(&mut self, cx: &mut Ctx<'_>) {
+        cx.ch.reverse_current(1.3);
+        self.once_left = cx.ch.duration("sit").map(|d| d / 1.3);
         self.set_state(State::StandingUp);
     }
 
-    fn on_finished(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>) {
+    fn on_finished(&mut self, cx: &mut Ctx<'_>) {
         match self.state {
             State::Emote | State::Dance | State::Land | State::StandingUp => self.go_idle(cx),
             State::SittingDown => {
@@ -295,7 +248,7 @@ impl Mate {
         }
     }
 
-    fn think(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, cfg: &Config, desk: &Desktop) {
+    fn think(&mut self, cx: &mut Ctx<'_>, cfg: &Config, desk: &Desktop) {
         let r = rnd();
         let size = size_units(cfg, desk);
         if cfg.walk && r < 0.45 {
@@ -328,7 +281,7 @@ impl Mate {
         }
     }
 
-    pub fn on_click(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>) {
+    pub fn on_click(&mut self, cx: &mut Ctx<'_>) {
         if self.state == State::Sitting {
             self.stand_up(cx);
             Self::say(cx, "click");
@@ -347,7 +300,7 @@ impl Mate {
         self.emote(cx, pick(&["wave", "happy", "bashful", "bow"]), Some("click"), expr(&[("happy", 0.9)]));
     }
 
-    pub fn command(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, cmd: &Cmd) {
+    pub fn command(&mut self, cx: &mut Ctx<'_>, cmd: &Cmd) {
         if self.state == State::Ragdoll {
             return; // middle-click her again first
         }
@@ -361,10 +314,10 @@ impl Mate {
         }
     }
 
-    pub fn start_drag(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, cursor_world: Vec2) {
+    pub fn start_drag(&mut self, cx: &mut Ctx<'_>, cursor_world: Vec2) {
         self.grab = cursor_world - self.p;
         self.set_state(State::Held);
-        let clip = if cx.model.anims.contains_key("bashful") { "bashful" } else { "idle" };
+        let clip = if cx.ch.has("bashful") { "bashful" } else { "idle" };
         self.play(cx, clip, false, 0.2);
         self.expr = expr(&[("surprised", 0.8)]);
         Self::say(cx, "drag");
@@ -376,15 +329,7 @@ impl Mate {
     }
 
     /// One behaviour step (Electron's `update(dt)`).
-    pub fn step(
-        &mut self,
-        cx: &mut Ctx<'_, '_, '_, '_, '_, '_>,
-        dt: f32,
-        cfg: &Config,
-        desk: &Desktop,
-        cursor: Option<Vec2>,
-        hips_local_y: f32,
-    ) {
+    pub fn step(&mut self, cx: &mut Ctx<'_>, dt: f32, cfg: &Config, desk: &Desktop, cursor: Option<Vec2>, hips_local_y: f32) {
         self.state_time += dt;
         if let Some(left) = self.once_left.as_mut() {
             *left -= dt;
@@ -512,306 +457,97 @@ impl Mate {
     }
 }
 
-// ---------------------------------------------------------------- loading
-
-pub fn load_model(
-    path: &std::path::Path,
-    commands: &mut Commands,
-    server: &AssetServer,
-    mem: &MemDir,
-    model: &mut Model,
-    gaze: Entity,
-) -> anyhow::Result<()> {
-    let bytes = std::fs::read(path)?;
-    let conv = vrm0::convert(&bytes)?;
-    info!("model {} ({}), VRM {}", path.display(), conv.title, if conv.was_vrm0 { "0.x converted to 1.0" } else { "1.0" });
-    if let Some(old) = model.vrm.take() {
-        commands.entity(old).despawn();
-    }
-    model.generation += 1;
-    let name = format!("model-{}.vrm", model.generation);
-    mem.0.insert_asset(std::path::Path::new(&name), conv.bytes);
-    let vrm = commands
-        .spawn((
-            VrmHandle(server.load(format!("mem://{name}"))),
-            LookAt::Target(gaze),
-            BodyTracking {
-                head_weight: 0.7,
-                neck_weight: 0.0,
-                chest_weight: 0.0,
-                spine_weight: 0.0,
-                head_yaw_max: 40.0,
-                head_pitch_max: 26.0,
-                smoothing: 6.0,
-                ..default()
-            },
-        ))
-        .id();
-    model.anims.clear();
-    for (key, file, _) in ANIMS {
-        let e = commands.spawn((AnimKey, VrmaHandle(server.load(format!("mem://anims/{file}"))), ChildOf(vrm))).id();
-        model.anims.insert(key, e);
-    }
-    model.vrm = Some(vrm);
-    model.loaded_anims = 0;
-    model.ready = false;
-    model.measured = false;
-    model.title = conv.title;
-    Ok(())
+/// Mouse buttons this frame (winit events, or the self-test).
+#[derive(Default, Clone, Copy)]
+pub struct Buttons {
+    down: [bool; 3],
+    pressed: [bool; 3],
+    released: [bool; 3],
 }
 
-// ---------------------------------------------------------------- systems
-
-pub fn on_vrma_loaded(trigger: On<LoadedVrma>, mut model: ResMut<Model>, keys: Query<&AnimKey>) {
-    if model.vrm == Some(trigger.vrm) && keys.get(trigger.vrma).is_ok() {
-        model.loaded_anims += 1;
-    }
+#[derive(Clone, Copy)]
+pub enum Button {
+    Left = 0,
+    Right = 1,
+    Middle = 2,
 }
 
-/// Once every clip is ready: measure the model, size it, and greet.
-pub fn finish_loading(
-    mut commands: Commands,
-    mut model: ResMut<Model>,
-    mut mate: ResMut<Mate>,
-    cfg: Res<Config>,
-    desk: Res<Desktop>,
-    mut assets: (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, Res<AssetServer>, Res<MemDir>),
-    mesh_q: Query<(&Mesh3d, &GlobalTransform)>,
-    children: Query<&Children>,
-    hips_q: Query<&HipsBoneEntity>,
-    gt: Query<&GlobalTransform>,
-    initialized: Query<(), With<Initialized>>,
-    durations: Query<&'static VrmaDuration>,
-    mut say: MessageWriter<Say>,
-) {
-    let Some(vrm) = model.vrm else { return };
-    if model.ready || initialized.get(vrm).is_err() || model.loaded_anims < model.anims.len() {
-        return;
-    }
-    // Bounding box of the bind-pose geometry, like three's Box3.setFromObject.
-    let (mut min_y, mut max_y) = (f32::MAX, f32::MIN);
-    let root_y = gt.get(vrm).map_or(0.0, |g| g.translation().y);
-    for e in children.iter_descendants(vrm) {
-        let Ok((mesh, g)) = mesh_q.get(e) else { continue };
-        let Some(m) = assets.0.get(&mesh.0) else { continue };
-        if let Some(bevy::mesh::VertexAttributeValues::Float32x3(ps)) = m.attribute(Mesh::ATTRIBUTE_POSITION) {
-            for p in ps {
-                let y = g.transform_point(Vec3::from(*p)).y - root_y;
-                min_y = min_y.min(y);
-                max_y = max_y.max(y);
-            }
+impl Buttons {
+    pub fn press(&mut self, b: Button) {
+        let i = b as usize;
+        if !self.down[i] {
+            self.pressed[i] = true;
         }
+        self.down[i] = true;
     }
-    if max_y < min_y {
-        return; // meshes not uploaded yet
-    }
-    mate.model_height = (max_y - min_y.min(0.0)).max(0.5);
-    if let Ok(h) = hips_q.get(vrm).and_then(|h| gt.get(h.0)) {
-        mate.hips_rest = h.translation().y - root_y;
-    }
-    mate.hips_sit = mate.hips_rest * model.sit_ratio;
-    model.ready = true;
-    let meshes: Vec<Entity> = children.iter_descendants(vrm).filter(|e| mesh_q.contains(*e)).collect();
-    release_cpu_copies(&mut commands, &model, &meshes, &mut assets);
-    mate.ppm = size_units(&cfg, &desk) / mate.model_height;
-    if !mate.placed {
-        let d = desk.primary().rect;
-        mate.p = Vec2::new(d.min.x + d.width() * 0.78, desk.ground(0));
-        mate.placed = true;
-    }
-    info!("model loaded {} height {:.2} clips {}", model.title, mate.model_height, model.anims.len());
-    let mut cx = Ctx { commands: &mut commands, model: &model, durations: &durations, say: &mut say };
-    mate.go_idle(&mut cx);
-    mate.play(&mut cx, "wave", true, 0.35);
-    mate.set_state(State::Emote);
-    mate.expr = expr(&[("happy", 0.8)]);
-    Mate::say(&mut cx, "greet");
-}
 
-/// Free what is only needed while loading: the converted `.vrm` bytes and the CPU-side
-/// copies of the model's meshes and textures (the GPU keeps its own). Halves RAM use with
-/// texture-heavy models. Meshes then have no CPU data for culling bounds, and she is
-/// always on screen anyway, so culling is turned off for them.
-fn release_cpu_copies(
-    commands: &mut Commands,
-    model: &Model,
-    meshes: &[Entity],
-    (mesh_assets, images, server, mem): &mut (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, Res<AssetServer>, Res<MemDir>),
-) {
-    use bevy::asset::RenderAssetUsages;
-    let name = format!("model-{}.vrm", model.generation);
-    mem.0.remove_asset(std::path::Path::new(&name));
-    let ours = |id: bevy::asset::UntypedAssetId| server.get_path(id).is_some_and(|p| p.path().to_str() == Some(name.as_str()));
-    let ids: Vec<_> = images.ids().filter(|id| ours(id.untyped())).collect();
-    let n_img = ids.len();
-    let bytes: usize = ids.iter().filter_map(|id| images.get(*id)).map(|i| i.data.as_ref().map_or(0, Vec::len)).sum();
-    for id in ids {
-        if let Some(mut img) = images.get_mut(id) {
-            img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+    pub fn release(&mut self, b: Button) {
+        let i = b as usize;
+        if self.down[i] {
+            self.released[i] = true;
         }
+        self.down[i] = false;
     }
-    let ids: Vec<_> = mesh_assets.ids().filter(|id| ours(id.untyped())).collect();
-    let n_mesh = ids.len();
-    for id in ids {
-        if let Some(mut m) = mesh_assets.get_mut(id) {
-            m.asset_usage = RenderAssetUsages::RENDER_WORLD;
-        }
+
+    #[must_use]
+    pub fn just_pressed(&self, b: Button) -> bool {
+        self.pressed[b as usize]
     }
-    info!("released CPU copies of {n_img} textures ({} MB) and {n_mesh} meshes", bytes >> 20);
-    for &e in meshes {
-        commands.entity(e).insert(bevy::camera::visibility::NoFrustumCulling);
+
+    #[must_use]
+    pub fn just_released(&self, b: Button) -> bool {
+        self.released[b as usize]
+    }
+
+    /// Call at the end of every frame.
+    pub fn end_frame(&mut self) {
+        self.pressed = [false; 3];
+        self.released = [false; 3];
     }
 }
 
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn trim_heap(time: Res<Time<Real>>, mut next: Local<f32>) {
-    unsafe extern "C" {
-        fn malloc_trim(pad: usize) -> i32;
-    }
-    if time.elapsed_secs() > *next {
-        *next = time.elapsed_secs() + 5.0;
-        // SAFETY: glibc call with no preconditions.
-        unsafe { malloc_trim(0) };
-    }
-}
-
-pub fn poll_cursor(mut cursor: ResMut<CursorPos>, test: Res<TestMode>) {
-    if !test.0 {
-        cursor.0 = crate::platform::cursor();
-    }
-}
-
-pub fn behaviour(
-    mut commands: Commands,
-    time: Res<Time>,
-    model: Res<Model>,
-    mut mate: ResMut<Mate>,
-    cfg: Res<Config>,
-    desk: Res<Desktop>,
-    cursor: Res<CursorPos>,
-    durations: Query<&'static VrmaDuration>,
-    hips_q: Query<&HipsBoneEntity>,
-    gt: Query<&GlobalTransform>,
-    mut cmds: MessageReader<Cmd>,
-    mut say: MessageWriter<Say>,
-) {
-    let Some(vrm) = model.vrm.filter(|_| model.ready) else {
-        cmds.clear();
-        return;
-    };
-    let dt = time.delta_secs().min(0.05);
-    let root_y = gt.get(vrm).map_or(0.0, |g| g.translation().y);
-    let hips_y = hips_q.get(vrm).and_then(|h| gt.get(h.0)).map_or(mate.hips_rest, |g| g.translation().y - root_y);
-    let mut cx = Ctx { commands: &mut commands, model: &model, durations: &durations, say: &mut say };
-    for c in cmds.read() {
-        mate.command(&mut cx, c);
-    }
-    mate.step(&mut cx, dt, &cfg, &desk, cursor.0, hips_y);
-}
-
-/// Place the model and aim the gaze (cameras follow in `desktop::sync_cameras`).
-pub fn sync_transforms(
-    mate: Res<Mate>,
-    model: Res<Model>,
-    cursor: Res<CursorPos>,
-    mut q: Query<&mut Transform, (Without<MainCamera>, Without<GazeTarget>)>,
-    mut gaze: Query<&mut Transform, With<GazeTarget>>,
-    mut tracking: Query<&mut BodyTracking>,
-) {
-    let Some(vrm) = model.vrm.filter(|_| model.ready) else { return };
-    let ppm = mate.ppm;
-    if let Ok(mut t) = q.get_mut(vrm) {
-        t.translation = Vec3::new(mate.p.x / ppm, mate.p.y / ppm, 0.0);
-        t.rotation = Quat::from_rotation_y(mate.facing) * Quat::from_rotation_z(mate.tilt);
-    }
-    // The eyes follow the cursor; it sits 1.2 m "in front of the screen".
-    if let Some(c) = cursor.0
-        && let Ok(mut g) = gaze.single_mut()
-    {
-        g.translation = Vec3::new(c.x / ppm, -c.y / ppm, 1.2);
-    }
-    if let Ok(mut b) = tracking.get_mut(vrm) {
-        let w = 0.7 * mate.look_weight;
-        if (b.head_weight - w).abs() > 1e-3 {
-            b.head_weight = w;
-        }
-    }
-}
-
-pub fn apply_expressions(mut commands: Commands, time: Res<Time>, model: Res<Model>, mut mate: ResMut<Mate>) {
-    let Some(vrm) = model.vrm.filter(|_| model.ready) else { return };
-    let weights = mate.expression_weights(time.delta_secs().min(0.05));
-    commands.trigger(SetExpressions::from_iter(vrm, weights));
-}
-
-/// Run the sit clip backwards for standing up (Electron used a negative timeScale).
-pub fn reverse_sit_clip(mut mate: ResMut<Mate>, model: Res<Model>, mut players: Query<&mut AnimationPlayer>, children: Query<&Children>) {
-    if !mate.reverse_sit {
-        return;
-    }
-    let Some(vrm) = model.vrm else { return };
-    mate.reverse_sit = false;
-    for e in children.iter_descendants(vrm) {
-        let Ok(mut player) = players.get_mut(e) else { continue };
-        for (_, anim) in player.playing_animations_mut() {
-            let end = anim.seek_time();
-            anim.replay();
-            anim.seek_to(end);
-            anim.set_speed(-1.3);
-        }
-    }
-}
-
+/// What the left/right buttons do this frame (the middle button is `ragdoll::input`).
+/// `now` is seconds since start; `cursor` is desktop units, y down.
+#[allow(clippy::too_many_arguments)]
 pub fn mouse_input(
-    mut commands: Commands,
-    buttons: Res<ButtonInput<MouseButton>>,
-    time: Res<Time<Real>>,
-    model: Res<Model>,
-    mut mate: ResMut<Mate>,
-    cursor: Res<CursorPos>,
-    hit: Res<HitState>,
-    durations: Query<&'static VrmaDuration>,
-    mut say: MessageWriter<Say>,
-    mut out: MessageWriter<Cmd>,
-    mut menu: MessageWriter<crate::menu::OpenMenu>,
+    cx: &mut Ctx<'_>,
+    mate: &mut Mate,
+    buttons: &Buttons,
+    now: f64,
+    cursor: Option<Vec2>,
+    hit: &HitState,
+    out: &mut Vec<Cmd>,
+    open_menu: &mut bool,
 ) {
-    let Some(c) = cursor.0 else { return };
-    let now = time.elapsed_secs_f64();
-    if !model.ready {
-        if buttons.just_pressed(MouseButton::Left) && hit.over_hint {
-            out.write(Cmd::ChooseModel);
-        }
-        return;
-    }
-    let mut cx = Ctx { commands: &mut commands, model: &model, durations: &durations, say: &mut say };
-    if buttons.just_pressed(MouseButton::Right) && hit.over_char {
-        menu.write(crate::menu::OpenMenu);
+    let Some(c) = cursor else { return };
+    if buttons.just_pressed(Button::Right) && hit.over_char {
+        *open_menu = true;
     }
     if mate.state == State::Ragdoll {
         return; // left button is handled by `ragdoll::input`
     }
-    if buttons.just_pressed(MouseButton::Left) && hit.over_char {
+    if buttons.just_pressed(Button::Left) && hit.over_char {
         mate.press = Some((now, c));
     }
     if let Some((_, at)) = mate.press
         && mate.state != State::Held
         && c.distance(at) > 6.0
     {
-        mate.start_drag(&mut cx, Vec2::new(c.x, -c.y));
+        mate.start_drag(cx, Vec2::new(c.x, -c.y));
     }
-    if buttons.just_released(MouseButton::Left)
+    if buttons.just_released(Button::Left)
         && let Some((t0, _)) = mate.press.take()
     {
         if mate.state == State::Held {
             mate.drop_now();
         } else if now - t0 < 0.4 {
-            mate.on_click(&mut cx);
+            mate.on_click(cx);
             if let Some((t1, p1)) = mate.last_click
                 && now - t1 < 0.5
                 && p1.distance(c) < 6.0
             {
                 mate.last_click = None;
-                out.write(Cmd::Dance);
+                out.push(Cmd::Dance);
             } else {
                 mate.last_click = Some((now, c));
             }
@@ -819,70 +555,29 @@ pub fn mouse_input(
     }
 }
 
-/// Make the windows clickable only over the character (or the no-model hint).
-pub fn click_through(mate: Res<Mate>, hit: Res<HitState>, rag: Res<crate::ragdoll::Ragdoll>, mut windows: Query<&mut CursorOptions>) {
-    let over = mate.state == State::Held || mate.press.is_some() || crate::ragdoll::holding(&rag) || hit.over_char || hit.over_hint;
-    for mut opts in &mut windows {
-        if opts.hit_test != over {
-            opts.hit_test = over;
-        }
+/// Greet after a model has loaded and been measured.
+pub fn greet(cx: &mut Ctx<'_>, mate: &mut Mate, cfg: &Config, desk: &Desktop) {
+    mate.model_height = cx.ch.height;
+    mate.hips_rest = cx.ch.hips_rest;
+    mate.ppm = size_units(cfg, desk) / mate.model_height;
+    mate.current = "";
+    if !mate.placed {
+        let d = desk.primary().rect;
+        mate.p = Vec2::new(d.min.x + d.width() * 0.78, desk.ground(0));
+        mate.placed = true;
     }
+    mate.go_idle(cx);
+    mate.play(cx, "wave", true, 0.35);
+    mate.set_state(State::Emote);
+    mate.expr = expr(&[("happy", 0.8)]);
+    Mate::say(cx, "greet");
 }
 
-pub fn handle_cmds(
-    mut commands: Commands,
-    mut cmds: MessageReader<Cmd>,
-    mut cfg: ResMut<Config>,
-    desk: Res<Desktop>,
-    mut model: ResMut<Model>,
-    mut mate: ResMut<Mate>,
-    server: Res<AssetServer>,
-    mem: Res<MemDir>,
-    gaze: Query<Entity, With<GazeTarget>>,
-    mut want_dialog: ResMut<crate::menu::WantDialog>,
-) {
-    for c in cmds.read() {
-        match c {
-            Cmd::ChooseModel => want_dialog.0 = true,
-            Cmd::LoadModel(path) => {
-                let Ok(g) = gaze.single() else { continue };
-                match load_model(path, &mut commands, &server, &mem, &mut model, g) {
-                    Ok(()) => {
-                        cfg.model_path = Some(path.clone());
-                        cfg.save();
-                    }
-                    Err(e) => error!("load failed: {e:#}"),
-                }
-            }
-            Cmd::ConfigChanged if model.ready => mate.ppm = size_units(&cfg, &desk) / mate.model_height,
-            _ => {}
-        }
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn trim_heap() {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
     }
-}
-
-pub fn setup_scene(mut commands: Commands, cfg: Res<Config>, server: Res<AssetServer>, mem: Res<MemDir>, mut model: ResMut<Model>) {
-    commands.spawn((
-        MainCamera,
-        Camera3d::default(),
-        Camera { clear_color: ClearColorConfig::Custom(Color::NONE), ..default() },
-        Projection::Orthographic(OrthographicProjection {
-            near: -50.0,
-            far: 50.0,
-            viewport_origin: Vec2::ZERO,
-            scaling_mode: ScalingMode::Fixed { width: 2.0, height: 2.0 },
-            ..OrthographicProjection::default_3d()
-        }),
-        Transform::from_xyz(0.0, 0.0, 10.0),
-    ));
-    commands.spawn((
-        DirectionalLight { illuminance: 2.2 * 1000.0, ..default() },
-        Transform::from_xyz(0.4, 1.0, 1.2).looking_at(Vec3::ZERO, Vec3::Y),
-    ));
-    let gaze = commands.spawn((GazeTarget, Transform::from_xyz(0.0, 1.4, 1.2))).id();
-    model.sit_ratio = assets::sit_hips_ratio().unwrap_or(0.55);
-    if let Some(path) = cfg.model_path.clone()
-        && let Err(e) = load_model(&path, &mut commands, &server, &mem, &mut model, gaze)
-    {
-        error!("load failed: {e:#}");
-    }
+    // SAFETY: glibc call with no preconditions.
+    unsafe { malloc_trim(0) };
 }

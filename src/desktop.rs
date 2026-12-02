@@ -7,13 +7,12 @@
 //! The camera renders exactly the desktop rectangle the window covers.
 
 use crate::config::Config;
-use crate::hit::set_fixed;
-use crate::mascot::{Mate, Model, TestMode, size_units};
+use crate::geom::Rect;
+use crate::mascot::{Mate, size_units};
 use crate::platform::{self, Display};
-use bevy::prelude::*;
-use bevy::window::{PrimaryWindow, RawHandleWrapper, WindowResolution};
+use glam::Vec2;
 
-#[derive(Resource, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Desktop {
     /// Primary first.
     pub displays: Vec<Display>,
@@ -115,7 +114,7 @@ impl Desktop {
 }
 
 /// The desktop rectangle (y down) the overlay window currently covers.
-#[derive(Resource, Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Frame(pub Rect);
 
 /// Window size in desktop units for a character of `s` units: room for wide poses,
@@ -138,97 +137,22 @@ pub fn frame_for(mate: &Mate, model_ready: bool, size: Vec2, desk: &Desktop) -> 
     Rect::from_corners(min, min + size)
 }
 
-/// Initial window settings (primary display, final size) so the first frame is right.
+/// Initial window placement on the primary display, in physical pixels: (position, size).
 #[must_use]
-pub fn initial_window(desk: &Desktop, cfg: &Config) -> (IVec2, WindowResolution) {
+pub fn initial_window(desk: &Desktop, cfg: &Config) -> ((i32, i32), (u32, u32)) {
     let size = window_size(size_units(cfg, desk), desk.unit());
     let d = desk.primary();
     let phys = size * d.scale_factor * d.ui_scale;
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    let mut res = WindowResolution::new(phys.x as u32, phys.y as u32);
-    if cfg!(windows) {
-        // Keep the window's logical size fixed when it crosses displays with a different
-        // DPI; we size and place it in physical pixels ourselves.
-        res = res.with_scale_factor_override(d.scale_factor);
-    }
     let pos = (d.rect.center() - size / 2.0) * d.scale_factor * d.ui_scale;
-    #[allow(clippy::cast_possible_truncation)]
-    (IVec2::new(pos.x as i32, pos.y as i32), res)
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    ((pos.x as i32, pos.y as i32), (phys.x as u32, phys.y as u32))
 }
 
-/// Move (and when the size setting changes, resize) the window to follow her.
-pub fn place_window(
-    _main: NonSend<crate::menu::MainThread>,
-    mate: Res<Mate>,
-    model: Res<Model>,
-    cfg: Res<Config>,
-    desk: Res<Desktop>,
-    mut frame: ResMut<Frame>,
-    mut windows: Query<(&mut Window, Option<&RawHandleWrapper>), With<PrimaryWindow>>,
-) {
-    let Ok((mut window, handle)) = windows.single_mut() else { return };
-    let size = window_size(size_units(&cfg, &desk), desk.unit());
-    let r = frame_for(&mate, model.ready, size, &desk);
-    if frame.0 == r {
-        return;
-    }
-    let resized = frame.0.size() != r.size();
-    if cfg!(all(unix, not(target_os = "macos"))) || handle.is_none() {
-        // X11 (development): winit handles physical positions directly.
-        #[allow(clippy::cast_possible_truncation)]
-        let pos = IVec2::new(r.min.x as i32, r.min.y as i32);
-        window.position = WindowPosition::At(pos);
-        if resized {
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            window.resolution.set_physical_resolution(r.width() as u32, r.height() as u32);
-        }
-    } else if let Some(h) = handle {
-        platform::move_window(h.get_window_handle(), r, resized);
-    }
-    frame.0 = r;
-}
-
-/// The camera renders exactly the desktop rectangle under the window.
-pub fn sync_camera(mate: Res<Mate>, frame: Res<Frame>, mut q: Query<(&mut Transform, &mut Projection), With<crate::mascot::MainCamera>>) {
-    let Ok((mut t, mut proj)) = q.single_mut() else { return };
-    let (r, ppm) = (frame.0, mate.ppm);
-    let pos = Vec3::new(r.min.x / ppm, -r.max.y / ppm, 10.0);
-    if t.translation != pos {
-        t.translation = pos;
-    }
-    if let Projection::Orthographic(o) = proj.as_mut() {
-        set_fixed(o, r.width() / ppm, r.height() / ppm);
-    }
-}
-
-/// Pick up display changes (plugged in/out, rearranged, rescaled, taskbar moved).
-pub fn watch(
-    _main: NonSend<crate::menu::MainThread>,
-    time: Res<Time<Real>>,
-    mut next: Local<f32>,
-    mut desk: ResMut<Desktop>,
-    test: Res<TestMode>,
-) {
-    if test.0 || time.elapsed_secs() < *next {
-        return;
-    }
-    *next = time.elapsed_secs() + 2.0;
-    let now = Desktop::detect();
-    if now != *desk {
-        info!("displays changed: {:?}", now.displays.iter().map(|d| d.rect).collect::<Vec<_>>());
-        *desk = now;
-    }
-}
-
-/// Apply overlay tweaks (window level, Dock/menu bar behaviour) once the native window exists.
-pub fn tweak(_main: NonSend<crate::menu::MainThread>, mut done: Local<bool>, windows: Query<&RawHandleWrapper, With<PrimaryWindow>>) {
-    if *done {
-        return;
-    }
-    if let Ok(h) = windows.single() {
-        platform::tweak_window(h.get_window_handle());
-        *done = true;
-    }
+/// Physical pixels per desktop unit for the window (1 on Windows/X11, the backing scale on macOS).
+#[must_use]
+pub fn physical_per_unit(desk: &Desktop) -> f32 {
+    let d = desk.primary();
+    d.scale_factor * d.ui_scale
 }
 
 #[cfg(test)]

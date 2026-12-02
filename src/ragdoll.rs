@@ -13,12 +13,14 @@
 //! joint. Spring-bone hair runs after this, so it flops along. Middle-click again and
 //! she blends back to her animation and gets up.
 
+use crate::character::Character;
 use crate::desktop::{Desktop, window_size};
-use crate::mascot::{Ctx, CursorPos, HitState, Mate, Model, Say, State, size_units};
-use bevy::app::AnimationSystems;
-use bevy::prelude::*;
-use bevy_vrm1::prelude::*;
+use crate::geom::Rect;
+use crate::mascot::{Button, Buttons, Ctx, HitState, Mate, State};
+use glam::{Mat3, Quat, Vec2, Vec3};
 use std::collections::HashMap;
+use vrm::HumanBone as B;
+use vrm::scene::{NodeId, Scene};
 
 const N: usize = 16;
 const HIPS: usize = 0;
@@ -68,20 +70,28 @@ struct Link {
 /// and, for limb bones, the joint it sits at and the joint it aims at.
 #[derive(Clone, Copy)]
 struct Bone {
-    entity: Entity,
+    node: NodeId,
     parent: Option<usize>,
     parent_world0: Quat,
     world0: Quat,
     aim: Option<(usize, usize)>,
 }
 
-#[derive(Resource, Default)]
+/// Local transform of the root at capture time.
+#[derive(Clone, Copy, Default)]
+struct RootPose {
+    translation: Vec3,
+    rotation: Quat,
+}
+
+#[derive(Default)]
 pub struct Ragdoll {
     pub active: bool,
     /// 1 while active; eases to 0 after release so she blends back into her animation.
     pub fade: f32,
     pub grabbed: Option<usize>,
-    vrm: Option<Entity>,
+    /// Which loaded model the captured skeleton belongs to.
+    generation: u32,
     ppm: f32,
     radius: f32,
     x: [Vec3; N],
@@ -91,30 +101,13 @@ pub struct Ragdoll {
     basis0: Mat3,
     bones: Vec<Bone>,
     hips_t0: Vec3,
-    root0: Transform,
+    root0: RootPose,
     /// Last applied ragdoll pose (bone locals, root), for blending out.
     pose: Vec<Quat>,
-    root_pose: Transform,
+    root_pose: RootPose,
     last_target: Option<Vec3>,
     still: f32,
 }
-
-type TorsoBones<'a> =
-    (&'a HipsBoneEntity, Option<&'a SpineBoneEntity>, Option<&'a ChestBoneEntity>, Option<&'a UpperChestBoneEntity>, &'a HeadBoneEntity);
-type LimbBones<'a> = (
-    &'a LeftUpperArmBoneEntity,
-    &'a LeftLowerArmBoneEntity,
-    &'a LeftHandBoneEntity,
-    &'a RightUpperArmBoneEntity,
-    &'a RightLowerArmBoneEntity,
-    &'a RightHandBoneEntity,
-    &'a LeftUpperLegBoneEntity,
-    &'a LeftLowerLegBoneEntity,
-    &'a LeftFootBoneEntity,
-    &'a RightUpperLegBoneEntity,
-    &'a RightLowerLegBoneEntity,
-    &'a RightFootBoneEntity,
-);
 
 fn basis(x: &[Vec3; N]) -> Mat3 {
     let up = (x[CHEST] - x[HIPS]).normalize_or(Vec3::Y);
@@ -154,71 +147,81 @@ fn build_links(x: &[Vec3; N], ppm: f32) -> Vec<Link> {
 
 impl Ragdoll {
     /// Capture the current pose and go limp.
-    #[allow(clippy::too_many_arguments)]
-    fn start(
-        &mut self,
-        vrm: Entity,
-        mate: &Mate,
-        torso: TorsoBones<'_>,
-        limbs: LimbBones<'_>,
-        transforms: &Query<(&Transform, &GlobalTransform, Option<&ChildOf>)>,
-        desk: &Desktop,
-        cfg_size: f32,
-    ) -> bool {
-        let (hips, spine, chest, upper_chest, head) = torso;
-        let Some(chest) = upper_chest.map(|e| e.0).or(chest.map(|e| e.0)).or(spine.map(|e| e.0)) else { return false };
-        let (lua, lla, lh, rua, rla, rh, lul, lll, lf, rul, rll, rf) = limbs;
+    #[allow(clippy::too_many_lines)]
+    fn start(&mut self, ch: &Character, generation: u32, mate: &Mate, desk: &Desktop, cfg_size: f32) -> bool {
+        let bone = |b| ch.raw_bone(b);
+        let (Some(hips), Some(head)) = (bone(B::Hips), bone(B::Head)) else { return false };
+        let Some(chest) = bone(B::UpperChest).or(bone(B::Chest)).or(bone(B::Spine)) else { return false };
+        let limb_bones = [
+            B::LeftUpperArm,
+            B::LeftLowerArm,
+            B::LeftHand,
+            B::RightUpperArm,
+            B::RightLowerArm,
+            B::RightHand,
+            B::LeftUpperLeg,
+            B::LeftLowerLeg,
+            B::LeftFoot,
+            B::RightUpperLeg,
+            B::RightLowerLeg,
+            B::RightFoot,
+        ];
+        let mut limbs = [0; 12];
+        for (slot, b) in limbs.iter_mut().zip(limb_bones) {
+            let Some(n) = bone(b) else { return false };
+            *slot = n;
+        }
+        let [lua, lla, lh, rua, rla, rh, lul, lll, lf, rul, rll, rf] = limbs;
+        let scene: &Scene = &ch.vrm.model.scene;
         let ppm = mate.ppm;
-        let joints: [Entity; 15] = [hips.0, chest, head.0, lua.0, rua.0, lul.0, rul.0, lla.0, lh.0, rla.0, rh.0, lll.0, lf.0, rll.0, rf.0];
+        let joints: [NodeId; 15] = [hips, chest, head, lua, rua, lul, rul, lla, lh, rla, rh, lll, lf, rll, rf];
         let mut x = [Vec3::ZERO; N];
-        for (i, e) in joints.iter().enumerate() {
-            let Ok((_, g, _)) = transforms.get(*e) else { return false };
-            x[i] = g.translation() * ppm;
+        for (i, &n) in joints.iter().enumerate() {
+            x[i] = scene.world_position(n) * ppm;
         }
         let up = (x[HEAD] - x[CHEST]).normalize_or(Vec3::Y);
         x[HEAD_TOP] = x[HEAD] + up * 0.17 * mate.model_height / 1.58 * ppm;
 
         // Rewritten bones: every ancestor of a tracked joint, from the hips down.
-        let tracked = [chest, head.0, lua.0, lla.0, rua.0, rla.0, lul.0, lll.0, rul.0, rll.0];
-        let aims: HashMap<Entity, (usize, usize)> = [
-            (lua.0, (L_SHOULDER, L_ELBOW)),
-            (lla.0, (L_ELBOW, L_HAND)),
-            (rua.0, (R_SHOULDER, R_ELBOW)),
-            (rla.0, (R_ELBOW, R_HAND)),
-            (lul.0, (L_HIP, L_KNEE)),
-            (lll.0, (L_KNEE, L_FOOT)),
-            (rul.0, (R_HIP, R_KNEE)),
-            (rll.0, (R_KNEE, R_FOOT)),
+        let tracked = [chest, head, lua, lla, rua, rla, lul, lll, rul, rll];
+        let aims: HashMap<NodeId, (usize, usize)> = [
+            (lua, (L_SHOULDER, L_ELBOW)),
+            (lla, (L_ELBOW, L_HAND)),
+            (rua, (R_SHOULDER, R_ELBOW)),
+            (rla, (R_ELBOW, R_HAND)),
+            (lul, (L_HIP, L_KNEE)),
+            (lll, (L_KNEE, L_FOOT)),
+            (rul, (R_HIP, R_KNEE)),
+            (rll, (R_KNEE, R_FOOT)),
         ]
         .into_iter()
         .collect();
-        let mut chain: Vec<(usize, Entity)> = Vec::new(); // (depth below hips, entity)
+        let mut chain: Vec<(usize, NodeId)> = Vec::new(); // (depth below hips, node)
         for t in tracked {
             let mut path = vec![t];
-            let mut e = t;
-            while e != hips.0 {
-                let Ok((_, _, Some(parent))) = transforms.get(e) else { return false };
-                e = parent.parent();
-                path.push(e);
+            let mut n = t;
+            while n != hips {
+                let Some(parent) = scene.nodes[n].parent else { return false };
+                n = parent;
+                path.push(n);
             }
             let depth = path.len();
-            for (k, e) in path.iter().enumerate() {
-                if !chain.iter().any(|(_, c)| c == e) {
-                    chain.push((depth - 1 - k, *e));
+            for (k, n) in path.iter().enumerate() {
+                if !chain.iter().any(|(_, c)| c == n) {
+                    chain.push((depth - 1 - k, *n));
                 }
             }
         }
         chain.sort_by_key(|(d, _)| *d);
         let mut bones: Vec<Bone> = Vec::with_capacity(chain.len());
-        for (_, e) in &chain {
-            let Ok((_, g, parent)) = transforms.get(*e) else { return false };
-            let parent_e = parent.map(ChildOf::parent);
-            let parent_idx = parent_e.and_then(|p| bones.iter().position(|b| b.entity == p));
-            let parent_world0 = parent_e.and_then(|p| transforms.get(p).ok()).map_or(Quat::IDENTITY, |(_, pg, _)| pg.rotation());
-            bones.push(Bone { entity: *e, parent: parent_idx, parent_world0, world0: g.rotation(), aim: aims.get(e).copied() });
+        for (_, n) in &chain {
+            let parent_n = scene.nodes[*n].parent;
+            let parent_idx = parent_n.and_then(|p| bones.iter().position(|b| b.node == p));
+            let parent_world0 = parent_n.map_or(Quat::IDENTITY, |p| scene.world_rotation(p));
+            bones.push(Bone { node: *n, parent: parent_idx, parent_world0, world0: scene.world_rotation(*n), aim: aims.get(n).copied() });
         }
-        let Ok((root_t, _, _)) = transforms.get(vrm) else { return false };
-        let Ok((hips_t, _, _)) = transforms.get(hips.0) else { return false };
+        let root = &scene.nodes[ch.root()];
+        let root0 = RootPose { translation: root.translation, rotation: root.rotation };
 
         let links = build_links(&x, ppm);
 
@@ -236,7 +239,7 @@ impl Ragdoll {
             active: true,
             fade: 1.0,
             grabbed: None,
-            vrm: Some(vrm),
+            generation,
             ppm,
             radius: (0.065 * ppm).min(cfg_size * 0.05).max(2.0 * desk.unit()),
             x,
@@ -245,10 +248,10 @@ impl Ragdoll {
             links,
             basis0: basis(&x),
             bones,
-            hips_t0: hips_t.translation,
-            root0: *root_t,
+            hips_t0: scene.nodes[hips].translation,
+            root0,
             pose: vec![Quat::IDENTITY; n],
-            root_pose: *root_t,
+            root_pose: root0,
             last_target: None,
             still: 0.0,
         };
@@ -374,71 +377,49 @@ impl Ragdoll {
 /// Middle-click toggles; while limp, left-drag grabs the nearest joint.
 #[allow(clippy::too_many_arguments)]
 pub fn input(
-    mut commands: Commands,
-    buttons: Res<ButtonInput<MouseButton>>,
-    hit: Res<HitState>,
-    cursor: Res<CursorPos>,
-    model: Res<Model>,
-    desk: Res<Desktop>,
-    cfg: Res<crate::config::Config>,
-    mut mate: ResMut<Mate>,
-    mut rag: ResMut<Ragdoll>,
-    torso: Query<TorsoBones<'static>>,
-    limbs: Query<LimbBones<'static>>,
-    transforms: Query<(&Transform, &GlobalTransform, Option<&ChildOf>)>,
-    durations: Query<&'static VrmaDuration>,
-    mut say: MessageWriter<Say>,
+    cx: &mut Ctx<'_>,
+    generation: u32,
+    rag: &mut Ragdoll,
+    mate: &mut Mate,
+    buttons: &Buttons,
+    hit: &HitState,
+    cursor: Option<Vec2>,
+    desk: &Desktop,
+    size: f32,
 ) {
-    let Some(vrm) = model.vrm.filter(|_| model.ready) else { return };
-    if rag.active && (rag.vrm != Some(vrm) || (rag.ppm - mate.ppm).abs() > 1e-3) {
+    if rag.active && (rag.generation != generation || (rag.ppm - mate.ppm).abs() > 1e-3) {
         // New model or new size: the captured skeleton no longer applies.
         *rag = Ragdoll::default();
         mate.state = State::Fall;
         return;
     }
-    let mut cx = Ctx { commands: &mut commands, model: &model, durations: &durations, say: &mut say };
-    if buttons.just_pressed(MouseButton::Middle) && hit.over_char {
+    if buttons.just_pressed(Button::Middle) && hit.over_char {
         if rag.active {
-            release(&mut rag, &mut mate, &desk, &mut cx);
+            release(rag, mate, desk, cx);
         } else {
-            enter(vrm, &mut rag, &mut mate, &torso, &limbs, &transforms, &desk, size_units(&cfg, &desk), &mut cx);
+            enter(cx, generation, rag, mate, desk, size);
         }
         return;
     }
     if !rag.active {
         return;
     }
-    if buttons.just_pressed(MouseButton::Left)
+    if buttons.just_pressed(Button::Left)
         && hit.over_char
-        && let Some(c) = cursor.0
+        && let Some(c) = cursor
     {
         rag.grab_at(Vec2::new(c.x, -c.y));
-        Mate::say(&mut cx, "drag");
+        Mate::say(cx, "drag");
     }
-    if buttons.just_released(MouseButton::Left) {
+    if buttons.just_released(Button::Left) {
         rag.grabbed = None;
     }
 }
 
-/// Go limp (shared with the self-test).
-#[allow(clippy::too_many_arguments)]
-pub fn enter(
-    vrm: Entity,
-    rag: &mut Ragdoll,
-    mate: &mut Mate,
-    torso: &Query<TorsoBones<'static>>,
-    limbs: &Query<LimbBones<'static>>,
-    transforms: &Query<(&Transform, &GlobalTransform, Option<&ChildOf>)>,
-    desk: &Desktop,
-    size: f32,
-    cx: &mut Ctx<'_, '_, '_, '_, '_, '_>,
-) -> bool {
-    let (Ok(t), Ok(l)) = (torso.get(vrm), limbs.get(vrm)) else {
-        warn!("ragdoll: model is missing humanoid bones");
-        return false;
-    };
-    if !rag.start(vrm, mate, t, l, transforms, desk, size) {
-        warn!("ragdoll: could not capture the skeleton");
+/// Go limp.
+pub fn enter(cx: &mut Ctx<'_>, generation: u32, rag: &mut Ragdoll, mate: &mut Mate, desk: &Desktop, size: f32) -> bool {
+    if !rag.start(cx.ch, generation, mate, desk, size) {
+        log::warn!("ragdoll: model is missing humanoid bones");
         return false;
     }
     mate.state = State::Ragdoll;
@@ -453,7 +434,7 @@ pub fn enter(
 }
 
 /// Get back up: blend to the animation, and fall or stand up from where the hips are.
-pub fn release(rag: &mut Ragdoll, mate: &mut Mate, desk: &Desktop, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>) {
+pub fn release(rag: &mut Ragdoll, mate: &mut Mate, desk: &Desktop, cx: &mut Ctx<'_>) {
     rag.active = false;
     rag.grabbed = None;
     let hips = rag.x[HIPS];
@@ -476,23 +457,16 @@ pub fn release(rag: &mut Ragdoll, mate: &mut Mate, desk: &Desktop, cx: &mut Ctx<
 }
 
 /// Run the simulation and keep the window around her.
-pub fn simulate(
-    time: Res<Time>,
-    desk: Res<Desktop>,
-    cfg: Res<crate::config::Config>,
-    cursor: Res<CursorPos>,
-    mut rag: ResMut<Ragdoll>,
-    mut mate: ResMut<Mate>,
-) {
-    let dt = time.delta_secs().min(MAX_FRAME);
+pub fn simulate(dt: f32, desk: &Desktop, size: f32, cursor: Option<Vec2>, rag: &mut Ragdoll, mate: &mut Mate) {
+    let dt = dt.min(MAX_FRAME);
     if !rag.active {
         if rag.fade > 0.0 {
             rag.fade = (rag.fade - dt / FADE_SECS).max(0.0);
         }
         return;
     }
-    let target = rag.grabbed.and(cursor.0).map(|c| Vec3::new(c.x, -c.y, 0.0));
-    let impact = rag.step(dt, &desk, target);
+    let target = rag.grabbed.and(cursor).map(|c| Vec3::new(c.x, -c.y, 0.0));
+    let impact = rag.step(dt, desk, target);
     if impact > 2.5 {
         mate.expr = [("surprised", 1.0)].into_iter().collect();
         mate.state_time = 0.0;
@@ -506,42 +480,32 @@ pub fn simulate(
     rag.solve_pose();
     // Window placement: `frame_for` puts the feet 15% above the window bottom, so pick
     // `p` such that the window is centred on her body.
-    let size = window_size(size_units(&cfg, &desk), desk.unit());
+    let win = window_size(size, desk.unit());
     let c = rag.bbox().center();
-    mate.p = Vec2::new(c.x, c.y - 0.35 * size.y);
+    mate.p = Vec2::new(c.x, c.y - 0.35 * win.y);
     mate.vel = Vec2::ZERO;
 }
 
-/// Write the pose after the animation, before VRM constraints, look-at and spring bones.
-pub fn apply_pose(rag: Res<Ragdoll>, model: Res<Model>, mut transforms: Query<&mut Transform, Without<crate::mascot::MainCamera>>) {
-    if rag.fade <= 0.0 || rag.vrm != model.vrm || rag.bones.is_empty() {
-        return;
-    }
-    let f = rag.fade;
-    let ease = f * f * (3.0 - 2.0 * f);
-    for (b, q) in rag.bones.iter().zip(&rag.pose) {
-        if let Ok(mut t) = transforms.get_mut(b.entity) {
-            t.rotation = if rag.active { *q } else { t.rotation.slerp(*q, ease) };
+impl Ragdoll {
+    /// Write the pose onto the raw bones, after the animation and before VRM
+    /// constraints, look-at and spring bones.
+    pub fn apply_pose(&self, generation: u32, root: NodeId, scene: &mut Scene) {
+        if self.fade <= 0.0 || self.generation != generation || self.bones.is_empty() {
+            return;
         }
-    }
-    if let Some(hips) = rag.bones.first()
-        && let Ok(mut t) = transforms.get_mut(hips.entity)
-    {
-        t.translation = t.translation.lerp(rag.hips_t0, ease);
-    }
-    if let Some(vrm) = rag.vrm
-        && let Ok(mut t) = transforms.get_mut(vrm)
-    {
-        t.translation = t.translation.lerp(rag.root_pose.translation, ease);
-        t.rotation = t.rotation.slerp(rag.root_pose.rotation, ease);
-    }
-}
-
-pub struct RagdollPlugin;
-
-impl Plugin for RagdollPlugin {
-    fn build(&self, app: &mut App) {
-        app.init_resource::<Ragdoll>().add_systems(PostUpdate, apply_pose.after(AnimationSystems).before(VrmSystemSets::Constraints));
+        let f = self.fade;
+        let ease = f * f * (3.0 - 2.0 * f);
+        for (b, q) in self.bones.iter().zip(&self.pose) {
+            let t = &mut scene.nodes[b.node];
+            t.rotation = if self.active { *q } else { t.rotation.slerp(*q, ease) };
+        }
+        if let Some(hips) = self.bones.first() {
+            let t = &mut scene.nodes[hips.node];
+            t.translation = t.translation.lerp(self.hips_t0, ease);
+        }
+        let t = &mut scene.nodes[root];
+        t.translation = t.translation.lerp(self.root_pose.translation, ease);
+        t.rotation = t.rotation.slerp(self.root_pose.rotation, ease);
     }
 }
 
