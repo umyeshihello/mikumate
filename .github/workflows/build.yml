@@ -1,8 +1,8 @@
 name: Build & release
 
 # Every push and PR: build Windows + macOS in parallel.
-# A `v*` tag additionally publishes a GitHub release with checksums and build provenance
-# attestations, once both platform builds have finished.
+# A `v*` tag additionally publishes a GitHub release with both zips and SHA256SUMS once
+# both platform builds have finished.
 
 on:
   push:
@@ -106,8 +106,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/download-artifact@v4
         with:
@@ -116,10 +114,6 @@ jobs:
       - name: Checksums
         working-directory: dist
         run: sha256sum *.zip | tee SHA256SUMS.txt
-      - name: Attest build provenance
-        uses: actions/attest-build-provenance@v3
-        with:
-          subject-path: dist/*.zip
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -128,7 +122,7 @@ jobs:
           {
             echo "Windows: unzip and run MikuMate.exe. macOS (Apple Silicon and Intel): unzip, move MikuMate.app to Applications, right-click > Open the first time."
             echo
-            echo "Verify a download: \`gh attestation verify <file> --repo ${{ github.repository }}\`"
+            echo "Verify a download against SHA256SUMS.txt (\`sha256sum -c\`, \`shasum -a 256 -c\`, or \`certutil -hashfile <zip> SHA256\` on Windows)."
             echo
             echo '```'
             cat dist/SHA256SUMS.txt

@@ -46,10 +46,7 @@ MIKU_DISPLAYS=1600x900+0+0,1600x700+1600+100 MIKU_MODEL=... MIKU_TEST=... xvfb-r
 
 `.github/workflows/build.yml`: every push/PR builds Windows x64 and macOS universal (arm64 +
 x86_64, ad-hoc signed) in parallel on native runners with cached dependencies. Pushing a tag
-`vX.Y.Z` that matches `Cargo.toml` publishes a release with both zips, `SHA256SUMS.txt`, and
-build provenance attestations once both builds finish. CI does not lint; run `cargo fmt`,
-`cargo clippy --all-targets -- -D warnings` (pedantic) and `cargo test` locally.
-
-```sh
-gh attestation verify MikuMate-2.0.0-windows-x64.zip --repo umyeshihello/mikumate
-```
+`vX.Y.Z` that matches `Cargo.toml` publishes a release with both zips and `SHA256SUMS.txt` once
+both builds finish. CI does not lint; run `cargo fmt`, `cargo clippy --all-targets -- -D warnings`
+(pedantic) and `cargo test` locally. (GitHub artifact attestations are not available for
+user-owned private repositories, so releases are verified by checksum.)
