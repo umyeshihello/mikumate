@@ -2,7 +2,8 @@
 
 use crate::assets::FONT;
 use crate::config::Config;
-use crate::mascot::{CursorPos, HitState, Mate, Model, Say, Screen};
+use crate::desktop::{Desktop, Frame};
+use crate::mascot::{CursorPos, HitState, Mate, Model, Say};
 use bevy::prelude::*;
 use bevy::ui::UiGlobalTransform;
 use bevy_vrm1::prelude::HeadBoneEntity;
@@ -105,7 +106,8 @@ pub fn place_bubble(
     mut mate: ResMut<Mate>,
     model: Res<Model>,
     cfg: Res<Config>,
-    screen: Res<Screen>,
+    desk: Res<Desktop>,
+    frame: Res<Frame>,
     heads: Query<&HeadBoneEntity>,
     gt: Query<&GlobalTransform>,
     mut bubble: Query<(&mut Node, &ComputedNode, &mut BackgroundColor, &mut BorderColor, &mut BoxShadow), With<Bubble>>,
@@ -124,12 +126,14 @@ pub fn place_bubble(
     mate.bubble_t -= time.delta_secs();
     let ppm = mate.ppm;
     let Some(head) = head else { return };
+    // Head in desktop units (y down), then in window logical pixels.
     let h = head.translation() * ppm;
+    let local = (Vec2::new(h.x, -h.y) - frame.0.min) * desk.primary().ui_scale;
     let size = computed.size() * computed.inverse_scale_factor();
     #[allow(clippy::cast_precision_loss)]
-    let top = screen.h - h.y - cfg.size as f32 * 0.17;
+    let top = local.y - cfg.size as f32 * 0.17;
     node.display = Display::Flex;
-    node.left = Val::Px(h.x - size.x / 2.0);
+    node.left = Val::Px(local.x - size.x / 2.0);
     node.top = Val::Px(top - size.y);
     let a = (mate.bubble_t * 3.0).clamp(0.0, 1.0);
     bg.0 = Color::WHITE.with_alpha(a);
@@ -144,6 +148,8 @@ pub fn place_bubble(
 
 pub fn hint(
     model: Res<Model>,
+    desk: Res<Desktop>,
+    frame: Res<Frame>,
     cursor: Res<CursorPos>,
     mut hit: ResMut<HitState>,
     mut q: Query<(&mut Node, &ComputedNode, &UiGlobalTransform), With<Hint>>,
@@ -154,9 +160,11 @@ pub fn hint(
     if node.display != want {
         node.display = want;
     }
+    // Window logical pixels → desktop units.
     let s = computed.inverse_scale_factor();
-    let centre = gt.translation * s;
-    let half = computed.size() * s / 2.0;
+    let k = desk.primary().ui_scale;
+    let centre = frame.0.min + gt.translation * s / k;
+    let half = computed.size() * s / 2.0 / k;
     let over = show && cursor.0.is_some_and(|c| (c - centre).abs().cmple(half).all());
     if hit.over_hint != over {
         hit.over_hint = over;

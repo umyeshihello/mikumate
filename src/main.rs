@@ -3,6 +3,7 @@
 
 mod assets;
 mod config;
+mod desktop;
 mod hit;
 mod mascot;
 mod menu;
@@ -13,9 +14,10 @@ mod voice;
 mod vrm0;
 
 use bevy::prelude::*;
-use bevy::window::{CompositeAlphaMode, CursorOptions, PresentMode, PrimaryWindow, RawHandleWrapper, WindowLevel, WindowResolution};
+use bevy::window::{CompositeAlphaMode, CursorOptions, PresentMode, WindowLevel};
 use bevy_vrm1::prelude::*;
-use mascot::{CursorPos, HitState, Mate, Model, Screen, TestMode};
+use desktop::{Desktop, Frame};
+use mascot::{CursorPos, HitState, Mate, Model, TestMode};
 
 fn main() {
     #[cfg(windows)]
@@ -32,14 +34,8 @@ fn main() {
     }
     let test_dir = std::env::var_os("MIKU_TEST").map(std::path::PathBuf::from);
     let cfg = config::Config::load();
-    let display = platform::primary_display();
-    #[allow(clippy::cast_possible_truncation)]
-    let screen = Screen {
-        display,
-        w: (f64::from(display.size.0) / display.scale) as f32,
-        h: (f64::from(display.size.1) / display.scale) as f32,
-        ground: display.ground,
-    };
+    let desk = Desktop::detect();
+    let (position, resolution) = desktop::initial_window(&desk, &cfg);
 
     let mut app = App::new();
     assets::register(&mut app);
@@ -54,8 +50,8 @@ fn main() {
                     has_shadow: false,
                     skip_taskbar: true,
                     window_level: WindowLevel::AlwaysOnTop,
-                    position: WindowPosition::At(IVec2::new(display.origin.0, display.origin.1)),
-                    resolution: WindowResolution::new(display.size.0, display.size.1),
+                    position: WindowPosition::At(position),
+                    resolution,
                     composite_alpha_mode: if cfg!(windows) {
                         CompositeAlphaMode::PreMultiplied
                     } else if cfg!(target_os = "macos") {
@@ -76,8 +72,9 @@ fn main() {
     .insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 600.0, ..default() })
     .insert_resource(voice::Voices(voice::list(&cfg)))
     .insert_resource(cfg)
-    .insert_resource(screen)
+    .insert_resource(desk)
     .insert_resource(TestMode(test_dir.is_some()))
+    .init_resource::<Frame>()
     .init_resource::<CursorPos>()
     .init_resource::<HitState>()
     .init_resource::<hit::HitPatch>()
@@ -91,10 +88,27 @@ fn main() {
     .add_systems(
         Update,
         (
-            (update_screen, tweak_window, poll_cursor, mascot::mouse_input, mascot::handle_cmds, mascot::behaviour, mascot::finish_loading)
+            (
+                desktop::watch,
+                desktop::tweak,
+                poll_cursor,
+                mascot::mouse_input,
+                mascot::handle_cmds,
+                mascot::behaviour,
+                mascot::finish_loading,
+            )
                 .chain(),
             (ui::show, voice::speak, voice::lip_sync, mascot::sync_transforms, mascot::apply_expressions, mascot::reverse_sit_clip).chain(),
-            (hit::follow_cursor, hit::evaluate, ui::hint, mascot::click_through, ui::place_bubble).chain(),
+            (
+                desktop::place_window,
+                desktop::sync_camera,
+                hit::follow_cursor,
+                hit::evaluate,
+                ui::hint,
+                mascot::click_through,
+                ui::place_bubble,
+            )
+                .chain(),
         )
             .chain(),
     );
@@ -104,31 +118,7 @@ fn main() {
     app.run();
 }
 
-fn poll_cursor(_main: NonSend<menu::MainThread>, cursor: ResMut<CursorPos>, screen: Res<Screen>, test: Res<TestMode>) {
-    mascot::poll_cursor(cursor, screen, test);
-}
-
-fn update_screen(mut screen: ResMut<Screen>, windows: Query<&Window, With<PrimaryWindow>>) {
-    if let Ok(w) = windows.single()
-        && (screen.w - w.width()).abs() + (screen.h - w.height()).abs() > 0.5
-    {
-        screen.w = w.width();
-        screen.h = w.height();
-    }
-}
-
-/// Apply overlay tweaks (window level, Dock/menu bar behaviour) once the native window exists.
-fn tweak_window(
-    _main: NonSend<menu::MainThread>,
-    mut done: Local<bool>,
-    screen: Res<Screen>,
-    windows: Query<&RawHandleWrapper, With<PrimaryWindow>>,
-) {
-    if *done {
-        return;
-    }
-    if let Ok(h) = windows.single() {
-        platform::tweak_window(h.get_window_handle(), &screen.display);
-        *done = true;
-    }
+/// Cursor and display queries go through `AppKit` on macOS, which requires the main thread.
+fn poll_cursor(_main: NonSend<menu::MainThread>, cursor: ResMut<CursorPos>, test: Res<TestMode>) {
+    mascot::poll_cursor(cursor, test);
 }

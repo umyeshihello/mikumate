@@ -14,7 +14,8 @@ location; 1.x lives in git history (tag `v1.0.1`). The end-user guide is `packag
 | `src/vrm0.rs` | VRM 0.x → 1.0 converter on raw GLB bytes (`bevy_vrm1` only reads 1.0). Ports `three-vrm`'s 0.x import semantics. |
 | `src/mascot.rs` | Model loading, behaviour state machine, expressions, gaze, mouse interaction |
 | `src/hit.rs` | Pixel-exact click-through hit test (64×64 readback camera under the cursor) |
-| `src/platform.rs` | Work area, global cursor, overlay window tweaks (Win32 / AppKit / X11 for dev) |
+| `src/desktop.rs` | Multi-display: all displays in one desktop space; a single overlay window follows her across them |
+| `src/platform.rs` | Displays + work areas, global cursor, moving/tweaking the window (Win32 / AppKit / X11 for dev) |
 | `src/menu.rs` | Native context + tray menu (`muda`, `tray-icon`), file dialog (`rfd`) |
 | `src/voice.rs` | Voice lines (`rodio`) with RMS-envelope lip sync |
 | `src/ui.rs` | Speech bubble and no-model hint |
@@ -37,6 +38,8 @@ Headless self-test (one screenshot per state, plus a click-through hit-test chec
 
 ```sh
 MIKU_MODEL=/path/model.vrm MIKU_TEST=/tmp/out xvfb-run -a -s "-screen 0 1600x900x24" cargo run --release
+# two displays (Xvfb cannot split RandR monitors, so fake the layout; adds drag/walk-across steps):
+MIKU_DISPLAYS=1600x900+0+0,1600x700+1600+100 MIKU_MODEL=... MIKU_TEST=... xvfb-run -a -s "-screen 0 3200x900x24" cargo run --release
 ```
 
 ## CI/CD

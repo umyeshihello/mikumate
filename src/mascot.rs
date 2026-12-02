@@ -1,19 +1,19 @@
 //! The mascot: model loading, the behaviour state machine (a port of the Electron
 //! renderer), expressions, gaze, and mouse interaction.
 //!
-//! World units are metres. Behaviour runs in logical screen pixels (`Mate::p`, y up from
-//! the window bottom) and the orthographic camera maps metres to pixels via `ppm`. The
-//! VRM itself is never scaled: spring-bone hair physics works in world units and breaks
-//! when the model is scaled up to pixels.
+//! World units are metres. Behaviour runs in global desktop units with y up (`Mate::p`,
+//! see `desktop.rs`), and each display's orthographic camera maps metres to desktop
+//! units via `ppm`. The VRM itself is never scaled: spring-bone hair physics works in
+//! world units and breaks when the model is scaled up to pixels.
 
 use crate::assets::{self, ANIMS, AnimKey, MemDir};
 use crate::config::Config;
-use crate::platform::Display;
+use crate::desktop::Desktop;
 use crate::vrm0;
 use bevy::animation::{AnimationPlayer, RepeatAnimation};
 use bevy::camera::ScalingMode;
 use bevy::prelude::*;
-use bevy::window::{CursorOptions, PrimaryWindow};
+use bevy::window::CursorOptions;
 use bevy_vrm1::prelude::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -41,16 +41,7 @@ pub struct Say {
     pub text: String,
 }
 
-/// Screen geometry in logical pixels.
-#[derive(Resource, Clone, Copy)]
-pub struct Screen {
-    pub display: Display,
-    pub w: f32,
-    pub h: f32,
-    pub ground: f32,
-}
-
-/// Global cursor in window logical pixels, y down. `None` when unknown.
+/// Global cursor in desktop units, y down. `None` when unknown.
 #[derive(Resource, Default, Clone, Copy)]
 pub struct CursorPos(pub Option<Vec2>);
 
@@ -194,6 +185,14 @@ pub fn pick<T: Copy>(items: &[T]) -> T {
     items[i]
 }
 
+/// Character size (settings are logical pixels of the primary display) in desktop units.
+#[must_use]
+pub fn size_units(cfg: &Config, desk: &Desktop) -> f32 {
+    #[allow(clippy::cast_precision_loss)]
+    let s = cfg.size as f32;
+    s * desk.unit()
+}
+
 fn expr(pairs: &[(&'static str, f32)]) -> HashMap<&'static str, f32> {
     pairs.iter().copied().collect()
 }
@@ -292,13 +291,18 @@ impl Mate {
         }
     }
 
-    fn think(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, cfg: &Config, screen: &Screen) {
+    fn think(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, cfg: &Config, desk: &Desktop) {
         let r = rnd();
-        #[allow(clippy::cast_precision_loss)]
-        let size = cfg.size as f32;
+        let size = size_units(cfg, desk);
         if cfg.walk && r < 0.45 {
+            // Walk along the taskbar of the display she is on, or now and then over to a
+            // display right next to it.
+            let here = desk.ground_display(self.p.x, -self.p.y);
+            let near: Vec<usize> = (0..desk.displays.len()).filter(|&i| i != here && desk.adjacent(here, i)).collect();
+            let target = if !near.is_empty() && rnd() < 0.3 { pick(&near) } else { here };
+            let d = desk.displays[target].rect;
             let margin = size * 0.4;
-            self.walk_target = margin + rnd() * (screen.w - 2.0 * margin);
+            self.walk_target = d.min.x + margin + rnd() * (d.width() - 2.0 * margin).max(0.0);
             if (self.walk_target - self.p.x).abs() < 60.0 {
                 return self.go_idle(cx);
             }
@@ -370,7 +374,7 @@ impl Mate {
         cx: &mut Ctx<'_, '_, '_, '_, '_, '_>,
         dt: f32,
         cfg: &Config,
-        screen: &Screen,
+        desk: &Desktop,
         cursor: Option<Vec2>,
         hips_local_y: f32,
     ) {
@@ -392,13 +396,13 @@ impl Mate {
         if self.click_reset < 0.0 {
             self.click_count = 0;
         }
-        let c = cursor.map_or(Vec2::splat(-9999.0), |c| Vec2::new(c.x, screen.h - c.y));
+        let c = cursor.map_or(Vec2::splat(-9999.0), |c| Vec2::new(c.x, -c.y));
         let walk_speed = 0.85 * self.ppm;
         let ppm = self.ppm;
         match self.state {
             State::Idle => {
                 if self.state_time > self.next_think {
-                    self.think(cx, cfg, screen);
+                    self.think(cx, cfg, desk);
                 }
             }
             State::Walk => {
@@ -427,8 +431,9 @@ impl Mate {
                 self.vel.x *= 0.4f32.powf(dt);
                 self.p += self.vel * dt;
                 self.tilt *= 0.05f32.powf(dt);
-                if self.p.y <= screen.ground {
-                    self.p.y = screen.ground;
+                let ground = desk.ground(desk.ground_display(self.p.x, -self.p.y));
+                if self.p.y <= ground {
+                    self.p.y = ground;
                     self.tilt = 0.0;
                     self.set_state(State::Land);
                     self.play(cx, if rnd() < 0.5 { "happy" } else { "bow" }, true, 0.15);
@@ -438,18 +443,22 @@ impl Mate {
             }
             _ => {}
         }
-        #[allow(clippy::cast_precision_loss)]
-        let size = cfg.size as f32;
-        let m = size * 0.25;
-        self.p.x = self.p.x.clamp(m, (screen.w - m).max(m));
         if !matches!(self.state, State::Held | State::Fall) {
+            let gi = desk.ground_display(self.p.x, -self.p.y);
+            if self.state != State::Walk {
+                // Stay on the display she stands on (walking and dragging may cross displays).
+                let d = desk.displays[gi].rect;
+                let m = size_units(cfg, desk) * 0.25;
+                self.p.x = self.p.x.clamp(d.min.x + m, (d.max.x - m).max(d.min.x + m));
+            }
+            let ground = desk.ground(gi);
             // Sitting: lower the body so she sits on the taskbar edge with legs dangling.
             let mut sit_drop = 0.0;
             if matches!(self.state, State::SittingDown | State::Sitting | State::StandingUp) {
                 let f = ((self.hips_rest - hips_local_y) / (self.hips_rest - self.hips_sit).max(0.05)).clamp(0.0, 1.0);
                 sit_drop = f * (self.hips_sit - 0.06).max(0.0) * ppm;
             }
-            self.p.y += (screen.ground - sit_drop - self.p.y) * (dt * 12.0).min(1.0);
+            self.p.y += (ground - sit_drop - self.p.y) * (dt * 12.0).min(1.0);
         }
         self.facing += (self.facing_goal - self.facing) * (dt * 7.0).min(1.0);
         let want_look = matches!(self.state, State::Idle | State::Sitting | State::Land | State::Emote) && cursor.is_some();
@@ -545,7 +554,7 @@ pub fn finish_loading(
     mut model: ResMut<Model>,
     mut mate: ResMut<Mate>,
     cfg: Res<Config>,
-    screen: Res<Screen>,
+    desk: Res<Desktop>,
     meshes: Res<Assets<Mesh>>,
     mesh_q: Query<(&Mesh3d, &GlobalTransform)>,
     children: Query<&Children>,
@@ -582,12 +591,10 @@ pub fn finish_loading(
     }
     mate.hips_sit = mate.hips_rest * model.sit_ratio;
     model.ready = true;
-    #[allow(clippy::cast_precision_loss)]
-    {
-        mate.ppm = cfg.size as f32 / mate.model_height;
-    }
+    mate.ppm = size_units(&cfg, &desk) / mate.model_height;
     if !mate.placed {
-        mate.p = Vec2::new(screen.w * 0.78, screen.ground);
+        let d = desk.primary().rect;
+        mate.p = Vec2::new(d.min.x + d.width() * 0.78, desk.ground(0));
         mate.placed = true;
     }
     info!("model loaded {} height {:.2} clips {}", model.title, mate.model_height, model.anims.len());
@@ -599,9 +606,9 @@ pub fn finish_loading(
     Mate::say(&mut cx, "greet");
 }
 
-pub fn poll_cursor(mut cursor: ResMut<CursorPos>, screen: Res<Screen>, test: Res<TestMode>) {
+pub fn poll_cursor(mut cursor: ResMut<CursorPos>, test: Res<TestMode>) {
     if !test.0 {
-        cursor.0 = crate::platform::cursor(&screen.display);
+        cursor.0 = crate::platform::cursor();
     }
 }
 
@@ -611,7 +618,7 @@ pub fn behaviour(
     model: Res<Model>,
     mut mate: ResMut<Mate>,
     cfg: Res<Config>,
-    screen: Res<Screen>,
+    desk: Res<Desktop>,
     cursor: Res<CursorPos>,
     durations: Query<&'static VrmaDuration>,
     hips_q: Query<&HipsBoneEntity>,
@@ -630,17 +637,15 @@ pub fn behaviour(
     for c in cmds.read() {
         mate.command(&mut cx, c);
     }
-    mate.step(&mut cx, dt, &cfg, &screen, cursor.0, hips_y);
+    mate.step(&mut cx, dt, &cfg, &desk, cursor.0, hips_y);
 }
 
-/// Place the model and keep the camera's metre→pixel mapping in sync with the size.
+/// Place the model and aim the gaze (cameras follow in `desktop::sync_cameras`).
 pub fn sync_transforms(
     mate: Res<Mate>,
     model: Res<Model>,
-    screen: Res<Screen>,
     cursor: Res<CursorPos>,
     mut q: Query<&mut Transform, (Without<MainCamera>, Without<GazeTarget>)>,
-    mut cam: Query<&mut Projection, With<MainCamera>>,
     mut gaze: Query<&mut Transform, With<GazeTarget>>,
     mut tracking: Query<&mut BodyTracking>,
 ) {
@@ -650,16 +655,11 @@ pub fn sync_transforms(
         t.translation = Vec3::new(mate.p.x / ppm, mate.p.y / ppm, 0.0);
         t.rotation = Quat::from_rotation_y(mate.facing) * Quat::from_rotation_z(mate.tilt);
     }
-    if let Ok(mut p) = cam.single_mut()
-        && let Projection::Orthographic(o) = p.as_mut()
-    {
-        crate::hit::set_fixed(o, screen.w / ppm, screen.h / ppm);
-    }
     // The eyes follow the cursor; it sits 1.2 m "in front of the screen".
     if let Some(c) = cursor.0
         && let Ok(mut g) = gaze.single_mut()
     {
-        g.translation = Vec3::new(c.x / ppm, (screen.h - c.y) / ppm, 1.2);
+        g.translation = Vec3::new(c.x / ppm, -c.y / ppm, 1.2);
     }
     if let Ok(mut b) = tracking.get_mut(vrm) {
         let w = 0.7 * mate.look_weight;
@@ -699,7 +699,6 @@ pub fn mouse_input(
     time: Res<Time<Real>>,
     model: Res<Model>,
     mut mate: ResMut<Mate>,
-    screen: Res<Screen>,
     cursor: Res<CursorPos>,
     hit: Res<HitState>,
     durations: Query<&'static VrmaDuration>,
@@ -726,7 +725,7 @@ pub fn mouse_input(
         && mate.state != State::Held
         && c.distance(at) > 6.0
     {
-        mate.start_drag(&mut cx, Vec2::new(c.x, screen.h - c.y));
+        mate.start_drag(&mut cx, Vec2::new(c.x, -c.y));
     }
     if buttons.just_released(MouseButton::Left)
         && let Some((t0, _)) = mate.press.take()
@@ -748,13 +747,13 @@ pub fn mouse_input(
     }
 }
 
-/// Make the window clickable only over the character (or the no-model hint).
-pub fn click_through(mate: Res<Mate>, hit: Res<HitState>, mut windows: Query<&mut CursorOptions, With<PrimaryWindow>>) {
+/// Make the windows clickable only over the character (or the no-model hint).
+pub fn click_through(mate: Res<Mate>, hit: Res<HitState>, mut windows: Query<&mut CursorOptions>) {
     let over = mate.state == State::Held || mate.press.is_some() || hit.over_char || hit.over_hint;
-    if let Ok(mut opts) = windows.single_mut()
-        && opts.hit_test != over
-    {
-        opts.hit_test = over;
+    for mut opts in &mut windows {
+        if opts.hit_test != over {
+            opts.hit_test = over;
+        }
     }
 }
 
@@ -762,6 +761,7 @@ pub fn handle_cmds(
     mut commands: Commands,
     mut cmds: MessageReader<Cmd>,
     mut cfg: ResMut<Config>,
+    desk: Res<Desktop>,
     mut model: ResMut<Model>,
     mut mate: ResMut<Mate>,
     server: Res<AssetServer>,
@@ -782,25 +782,13 @@ pub fn handle_cmds(
                     Err(e) => error!("load failed: {e:#}"),
                 }
             }
-            Cmd::ConfigChanged if model.ready => {
-                #[allow(clippy::cast_precision_loss)]
-                {
-                    mate.ppm = cfg.size as f32 / mate.model_height;
-                }
-            }
+            Cmd::ConfigChanged if model.ready => mate.ppm = size_units(&cfg, &desk) / mate.model_height,
             _ => {}
         }
     }
 }
 
-pub fn setup_scene(
-    mut commands: Commands,
-    screen: Res<Screen>,
-    cfg: Res<Config>,
-    server: Res<AssetServer>,
-    mem: Res<MemDir>,
-    mut model: ResMut<Model>,
-) {
+pub fn setup_scene(mut commands: Commands, cfg: Res<Config>, server: Res<AssetServer>, mem: Res<MemDir>, mut model: ResMut<Model>) {
     commands.spawn((
         MainCamera,
         Camera3d::default(),
@@ -809,7 +797,7 @@ pub fn setup_scene(
             near: -50.0,
             far: 50.0,
             viewport_origin: Vec2::ZERO,
-            scaling_mode: ScalingMode::Fixed { width: screen.w / 200.0, height: screen.h / 200.0 },
+            scaling_mode: ScalingMode::Fixed { width: 2.0, height: 2.0 },
             ..OrthographicProjection::default_3d()
         }),
         Transform::from_xyz(0.0, 0.0, 10.0),

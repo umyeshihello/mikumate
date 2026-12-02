@@ -6,7 +6,8 @@
 //! is read back asynchronously (64 px × 4 bytes = one 256-byte aligned row, so the data
 //! needs no unpadding). Opaque pixels near the centre mean "over the character".
 
-use crate::mascot::{CursorPos, HitState, Mate, Screen};
+use crate::desktop::Desktop;
+use crate::mascot::{CursorPos, HitState, Mate};
 use bevy::camera::{RenderTarget, ScalingMode};
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
@@ -44,17 +45,12 @@ pub fn setup(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
     });
 }
 
-/// Centre the patch camera on the cursor (metres; one patch pixel = one screen pixel).
-pub fn follow_cursor(
-    mate: Res<Mate>,
-    screen: Res<Screen>,
-    cursor: Res<CursorPos>,
-    mut q: Query<(&mut Transform, &mut Projection), With<HitCamera>>,
-) {
+/// Centre the patch camera on the cursor (metres; one patch pixel = one desktop unit).
+pub fn follow_cursor(mate: Res<Mate>, cursor: Res<CursorPos>, mut q: Query<(&mut Transform, &mut Projection), With<HitCamera>>) {
     let Ok((mut t, mut proj)) = q.single_mut() else { return };
     let Some(c) = cursor.0 else { return };
     let ppm = mate.ppm;
-    t.translation = Vec3::new(c.x / ppm, (screen.h - c.y) / ppm, 10.0);
+    t.translation = Vec3::new(c.x / ppm, -c.y / ppm, 10.0);
     if let Projection::Orthographic(o) = proj.as_mut() {
         #[allow(clippy::cast_precision_loss)]
         let side = PATCH as f32 / ppm;
@@ -82,8 +78,8 @@ pub fn opaque_near_centre(patch: &[u8]) -> bool {
     })
 }
 
-pub fn evaluate(patch: Res<HitPatch>, cursor: Res<CursorPos>, screen: Res<Screen>, mut hit: ResMut<HitState>) {
-    let inside = cursor.0.is_some_and(|c| c.x >= 0.0 && c.y >= 0.0 && c.x < screen.w && c.y < screen.h);
+pub fn evaluate(patch: Res<HitPatch>, cursor: Res<CursorPos>, desk: Res<Desktop>, mut hit: ResMut<HitState>) {
+    let inside = cursor.0.is_some_and(|c| desk.at(c).is_some());
     let over = inside && opaque_near_centre(&patch.0);
     if hit.over_char != over {
         hit.over_char = over;

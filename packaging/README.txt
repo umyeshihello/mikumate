@@ -15,7 +15,8 @@ First launch asks for a .vrm file (VRM 0.x and VRM 1.0 both work). Or drop one i
 Controls
 - Hover her: the window becomes clickable only over her body, the rest of the screen stays click-through.
 - Click: reaction (wave / happy / bashful / bow). Click 5 times fast: backflip.
-- Drag: pick her up. Release: she falls back to the taskbar.
+- Drag: pick her up. Release: she falls back to the taskbar. Works across monitors: drop her on any display
+  and she stands on that display's taskbar/Dock; she also wanders to a monitor right next to hers on her own.
 - Double-click: dance.
 - Right-click her or the tray/menu bar icon: menu (dance, sit, bow, size, walk on/off, bubbles, load model, voices, quit).
 - She idles, walks along the taskbar, sits on the taskbar edge, dances, follows your cursor with eyes and head, blinks.
