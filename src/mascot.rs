@@ -74,6 +74,8 @@ pub enum State {
     Held,
     Fall,
     Land,
+    /// Limp physics body, see `ragdoll.rs`.
+    Ragdoll,
 }
 
 /// The loaded model and its animation entities.
@@ -170,6 +172,8 @@ pub fn lines(cat: &str) -> &'static [&'static str] {
         "idle" => &["♪ ~ ♪", "Don't forget to drink water!", "Take a little stretch break?", "La la la~"],
         "dance" => &["Let's dance! ♪", "Music time!"],
         "sit" => &["I'll sit here for a bit~"],
+        "ragdoll" => &["Waaah~!", "I-I'm all floppy...", "Eep!", "Nooo my legs~"],
+        "getup" => &["I-I'm okay!", "That was scary...", "Hehe, again?"],
         _ => &[],
     }
 }
@@ -344,6 +348,9 @@ impl Mate {
     }
 
     pub fn command(&mut self, cx: &mut Ctx<'_, '_, '_, '_, '_, '_>, cmd: &Cmd) {
+        if self.state == State::Ragdoll {
+            return; // middle-click her again first
+        }
         match cmd {
             Cmd::Wave => self.emote(cx, "wave", Some("greet"), expr(&[("happy", 0.8)])),
             Cmd::Dance => self.emote(cx, pick(&DANCES), Some("dance"), expr(&[("happy", 0.8)])),
@@ -431,6 +438,19 @@ impl Mate {
                 self.vel.x *= 0.4f32.powf(dt);
                 self.p += self.vel * dt;
                 self.tilt *= 0.05f32.powf(dt);
+                // Walls and ceilings at the outer edges of the displays: bounce off them.
+                let size = size_units(cfg, desk);
+                let centre = self.p + Vec2::new(0.0, size * 0.5);
+                if let Some(q) = Desktop::confine(&desk.rooms(size * 0.2, size * 0.5), centre) {
+                    if (q.x - centre.x).abs() > f32::EPSILON {
+                        self.p.x = q.x;
+                        self.vel.x = -self.vel.x * 0.45;
+                    }
+                    if q.y < centre.y {
+                        self.p.y = q.y - size * 0.5;
+                        self.vel.y = -self.vel.y.abs() * 0.3;
+                    }
+                }
                 let ground = desk.ground(desk.ground_display(self.p.x, -self.p.y));
                 if self.p.y <= ground {
                     self.p.y = ground;
@@ -443,7 +463,7 @@ impl Mate {
             }
             _ => {}
         }
-        if !matches!(self.state, State::Held | State::Fall) {
+        if !matches!(self.state, State::Held | State::Fall | State::Ragdoll) {
             let gi = desk.ground_display(self.p.x, -self.p.y);
             if self.state != State::Walk {
                 // Stay on the display she stands on (walking and dragging may cross displays).
@@ -555,7 +575,7 @@ pub fn finish_loading(
     mut mate: ResMut<Mate>,
     cfg: Res<Config>,
     desk: Res<Desktop>,
-    meshes: Res<Assets<Mesh>>,
+    mut assets: (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, Res<AssetServer>, Res<MemDir>),
     mesh_q: Query<(&Mesh3d, &GlobalTransform)>,
     children: Query<&Children>,
     hips_q: Query<&HipsBoneEntity>,
@@ -573,7 +593,7 @@ pub fn finish_loading(
     let root_y = gt.get(vrm).map_or(0.0, |g| g.translation().y);
     for e in children.iter_descendants(vrm) {
         let Ok((mesh, g)) = mesh_q.get(e) else { continue };
-        let Some(m) = meshes.get(&mesh.0) else { continue };
+        let Some(m) = assets.0.get(&mesh.0) else { continue };
         if let Some(bevy::mesh::VertexAttributeValues::Float32x3(ps)) = m.attribute(Mesh::ATTRIBUTE_POSITION) {
             for p in ps {
                 let y = g.transform_point(Vec3::from(*p)).y - root_y;
@@ -591,6 +611,8 @@ pub fn finish_loading(
     }
     mate.hips_sit = mate.hips_rest * model.sit_ratio;
     model.ready = true;
+    let meshes: Vec<Entity> = children.iter_descendants(vrm).filter(|e| mesh_q.contains(*e)).collect();
+    release_cpu_copies(&mut commands, &model, &meshes, &mut assets);
     mate.ppm = size_units(&cfg, &desk) / mate.model_height;
     if !mate.placed {
         let d = desk.primary().rect;
@@ -604,6 +626,53 @@ pub fn finish_loading(
     mate.set_state(State::Emote);
     mate.expr = expr(&[("happy", 0.8)]);
     Mate::say(&mut cx, "greet");
+}
+
+/// Free what is only needed while loading: the converted `.vrm` bytes and the CPU-side
+/// copies of the model's meshes and textures (the GPU keeps its own). Halves RAM use with
+/// texture-heavy models. Meshes then have no CPU data for culling bounds, and she is
+/// always on screen anyway, so culling is turned off for them.
+fn release_cpu_copies(
+    commands: &mut Commands,
+    model: &Model,
+    meshes: &[Entity],
+    (mesh_assets, images, server, mem): &mut (ResMut<Assets<Mesh>>, ResMut<Assets<Image>>, Res<AssetServer>, Res<MemDir>),
+) {
+    use bevy::asset::RenderAssetUsages;
+    let name = format!("model-{}.vrm", model.generation);
+    mem.0.remove_asset(std::path::Path::new(&name));
+    let ours = |id: bevy::asset::UntypedAssetId| server.get_path(id).is_some_and(|p| p.path().to_str() == Some(name.as_str()));
+    let ids: Vec<_> = images.ids().filter(|id| ours(id.untyped())).collect();
+    let n_img = ids.len();
+    let bytes: usize = ids.iter().filter_map(|id| images.get(*id)).map(|i| i.data.as_ref().map_or(0, Vec::len)).sum();
+    for id in ids {
+        if let Some(mut img) = images.get_mut(id) {
+            img.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        }
+    }
+    let ids: Vec<_> = mesh_assets.ids().filter(|id| ours(id.untyped())).collect();
+    let n_mesh = ids.len();
+    for id in ids {
+        if let Some(mut m) = mesh_assets.get_mut(id) {
+            m.asset_usage = RenderAssetUsages::RENDER_WORLD;
+        }
+    }
+    info!("released CPU copies of {n_img} textures ({} MB) and {n_mesh} meshes", bytes >> 20);
+    for &e in meshes {
+        commands.entity(e).insert(bevy::camera::visibility::NoFrustumCulling);
+    }
+}
+
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+pub fn trim_heap(time: Res<Time<Real>>, mut next: Local<f32>) {
+    unsafe extern "C" {
+        fn malloc_trim(pad: usize) -> i32;
+    }
+    if time.elapsed_secs() > *next {
+        *next = time.elapsed_secs() + 5.0;
+        // SAFETY: glibc call with no preconditions.
+        unsafe { malloc_trim(0) };
+    }
 }
 
 pub fn poll_cursor(mut cursor: ResMut<CursorPos>, test: Res<TestMode>) {
@@ -718,6 +787,9 @@ pub fn mouse_input(
     if buttons.just_pressed(MouseButton::Right) && hit.over_char {
         menu.write(crate::menu::OpenMenu);
     }
+    if mate.state == State::Ragdoll {
+        return; // left button is handled by `ragdoll::input`
+    }
     if buttons.just_pressed(MouseButton::Left) && hit.over_char {
         mate.press = Some((now, c));
     }
@@ -748,8 +820,8 @@ pub fn mouse_input(
 }
 
 /// Make the windows clickable only over the character (or the no-model hint).
-pub fn click_through(mate: Res<Mate>, hit: Res<HitState>, mut windows: Query<&mut CursorOptions>) {
-    let over = mate.state == State::Held || mate.press.is_some() || hit.over_char || hit.over_hint;
+pub fn click_through(mate: Res<Mate>, hit: Res<HitState>, rag: Res<crate::ragdoll::Ragdoll>, mut windows: Query<&mut CursorOptions>) {
+    let over = mate.state == State::Held || mate.press.is_some() || crate::ragdoll::holding(&rag) || hit.over_char || hit.over_hint;
     for mut opts in &mut windows {
         if opts.hit_test != over {
             opts.hit_test = over;

@@ -14,6 +14,7 @@ location; 1.x lives in git history (tag `v1.0.1`). The end-user guide is `packag
 | `src/vrm0.rs` | VRM 0.x → 1.0 converter on raw GLB bytes (`bevy_vrm1` only reads 1.0). Ports `three-vrm`'s 0.x import semantics. |
 | `src/mascot.rs` | Model loading, behaviour state machine, expressions, gaze, mouse interaction |
 | `src/hit.rs` | Pixel-exact click-through hit test (64×64 readback camera under the cursor) |
+| `src/ragdoll.rs` | Middle-click ragdoll: Verlet joints, display "rooms" as walls/floors/ceilings, bone posing after animation |
 | `src/desktop.rs` | Multi-display: all displays in one desktop space; a single overlay window follows her across them |
 | `src/platform.rs` | Displays + work areas, global cursor, moving/tweaking the window (Win32 / AppKit / X11 for dev) |
 | `src/menu.rs` | Native context + tray menu (`muda`, `tray-icon`), file dialog (`rfd`) |

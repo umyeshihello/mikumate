@@ -4,6 +4,7 @@
 use crate::config::Config;
 use crate::desktop::{Desktop, Frame};
 use crate::mascot::{Ctx, CursorPos, HitState, Mate, Model, Say, State, size_units};
+use crate::ragdoll::Ragdoll;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use bevy_vrm1::prelude::VrmaDuration;
@@ -15,12 +16,13 @@ pub struct Script {
     step: usize,
     wait: f32,
     hit_body: bool,
+    tries: u32,
 }
 
 impl Script {
     #[must_use]
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir, step: 0, wait: 0.0, hit_body: false }
+        Self { dir, step: 0, wait: 0.0, hit_body: false, tries: 0 }
     }
 }
 
@@ -41,6 +43,8 @@ pub fn run(
     frame: Res<Frame>,
     mut cursor: ResMut<CursorPos>,
     hit: Res<HitState>,
+    mut buttons: ResMut<ButtonInput<MouseButton>>,
+    mut rag: ResMut<Ragdoll>,
     durations: Query<&'static VrmaDuration>,
     mut say: MessageWriter<Say>,
     mut exit: MessageWriter<AppExit>,
@@ -143,7 +147,7 @@ pub fn run(
             snap(cx.commands, &dir, "07-dance");
             info!("final state {:?} pos {:.0} {:.0}", mate.state, mate.p.x, mate.p.y);
             if desk.displays.len() < 2 {
-                script.step = 99;
+                script.step = 16; // skip the multi-display steps
             }
             1.5
         }
@@ -176,6 +180,100 @@ pub fn run(
             snap(cx.commands, &dir, "10-walked-back");
             let on = desk.ground_display(mate.p.x, -mate.p.y);
             info!("after walk: display {} state {:?} pos {:.0} {:.0}", on + 1, mate.state, mate.p.x, mate.p.y);
+            1.0
+        }
+        // Ragdoll: middle-click, collapse, dangle by a joint, fling into the wall, get up.
+        17 => {
+            mate.go_idle(&mut cx);
+            cursor.0 = Some(Vec2::new(mate.p.x, -mate.p.y - size * 0.55));
+            2.5
+        }
+        18 => {
+            info!("ragdoll: over body before middle-click: {}", hit.over_char);
+            buttons.press(MouseButton::Middle);
+            2.5
+        }
+        19 => {
+            buttons.release(MouseButton::Middle);
+            snap(cx.commands, &dir, "11-ragdoll-collapsed");
+            0.5
+        }
+        20 => {
+            let b = rag.bbox();
+            info!(
+                "ragdoll: active {} state {:?} hips {:.0} body {:.0}..{:.0} x {:.0}..{:.0} ground {:.0}",
+                rag.active,
+                mate.state,
+                rag.hips().y,
+                b.min.y,
+                b.max.y,
+                b.min.x,
+                b.max.x,
+                desk.ground(0)
+            );
+            // Grab near the top of the body and lift.
+            rag.grab_at(Vec2::new(b.center().x, b.max.y));
+            let lift = Vec2::new(b.center().x - 150.0, -(b.max.y + size * 0.9));
+            cursor.0 = Some(lift);
+            2.0
+        }
+        21 => {
+            snap(cx.commands, &dir, "12-ragdoll-dangling");
+            let b = rag.bbox();
+            info!("ragdoll: dangling body {:.0}..{:.0}", b.min.y, b.max.y);
+            // Fling right, hard.
+            cursor.0 = cursor.0.map(|c| c + Vec2::new(size * 1.6, -size * 0.3));
+            0.05
+        }
+        22 => {
+            rag.grabbed = None;
+            3.0
+        }
+        23 => {
+            snap(cx.commands, &dir, "13-ragdoll-after-throw");
+            let b = rag.bbox();
+            let right = desk.displays.iter().map(|d| d.work.max.x).fold(f32::MIN, f32::max);
+            info!(
+                "ragdoll: after throw body x {:.0}..{:.0} y {:.0}..{:.0} (desktop right edge {:.0})",
+                b.min.x, b.max.x, b.min.y, b.max.y, right
+            );
+            let h = rag.hips();
+            cursor.0 = Some(Vec2::new(h.x, -h.y));
+            2.5
+        }
+        24 => {
+            // She may still be sliding: re-aim at the hips until the (slow) hit readback agrees.
+            if !hit.over_char && script.tries < 6 {
+                script.tries += 1;
+                let h = rag.hips();
+                cursor.0 = Some(Vec2::new(h.x, -h.y));
+                return script.wait = 1.0;
+            }
+            info!("ragdoll: over body before second middle-click: {} (re-aimed {}x)", hit.over_char, script.tries);
+            buttons.press(MouseButton::Middle);
+            0.3
+        }
+        25 => {
+            buttons.release(MouseButton::Middle);
+            snap(cx.commands, &dir, "14-getting-up");
+            3.5
+        }
+        26 => {
+            snap(cx.commands, &dir, "15-up-again");
+            info!("ragdoll: after getting up: active {} state {:?} pos {:.0} {:.0}", rag.active, mate.state, mate.p.x, mate.p.y);
+            1.0
+        }
+        // Walls without ragdoll: a hard throw to the left bounces off the desktop's edge.
+        27 => {
+            mate.go_idle(&mut cx);
+            mate.state = State::Fall;
+            mate.vel = Vec2::new(-30.0 * mate.ppm, 4.0 * mate.ppm);
+            1.5
+        }
+        28 => {
+            snap(cx.commands, &dir, "16-thrown-at-left-wall");
+            let left = desk.displays.iter().map(|d| d.work.min.x).fold(f32::MAX, f32::min);
+            info!("wall: after throw state {:?} x {:.0} (left edge {:.0}) vel {:.0}", mate.state, mate.p.x, left, mate.vel.x);
             1.0
         }
         _ => {

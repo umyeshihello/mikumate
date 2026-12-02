@@ -75,6 +75,38 @@ impl Desktop {
         touching && ra.min.y < rb.max.y && rb.min.y < ra.max.y
     }
 
+    /// Where she can be, for physics: every display's work area in y-up desktop units,
+    /// shrunk by `side`/`vert` (a body radius) except along edges where another display
+    /// continues, so there is a wall at every outer edge and an open seam between
+    /// displays that touch.
+    #[must_use]
+    pub fn rooms(&self, side: f32, vert: f32) -> Vec<Rect> {
+        let up = |r: Rect| Rect::new(r.min.x, -r.max.y, r.max.x, -r.min.y);
+        let all: Vec<Rect> = self.displays.iter().map(|d| up(d.work)).collect();
+        all.iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let touches = |x: f32| {
+                    all.iter().enumerate().any(|(j, o)| {
+                        j != i && ((o.max.x - x).abs() < 2.0 || (o.min.x - x).abs() < 2.0) && o.min.y < r.max.y && r.min.y < o.max.y
+                    })
+                };
+                let l = if touches(r.min.x) { 0.0 } else { side };
+                let rr = if touches(r.max.x) { 0.0 } else { side };
+                Rect::new(r.min.x + l, r.min.y + vert, r.max.x - rr, (r.max.y - vert).max(r.min.y + vert))
+            })
+            .collect()
+    }
+
+    /// `None` if `p` (y up) is inside a room, else the nearest point that is.
+    #[must_use]
+    pub fn confine(rooms: &[Rect], p: Vec2) -> Option<Vec2> {
+        if rooms.iter().any(|r| r.contains(p)) {
+            return None;
+        }
+        rooms.iter().map(|r| p.clamp(r.min, r.max)).min_by(|a, b| a.distance_squared(p).total_cmp(&b.distance_squared(p)))
+    }
+
     /// Ground height (y up) of display `i`: the top of its taskbar/Dock.
     #[must_use]
     pub fn ground(&self, i: usize) -> f32 {

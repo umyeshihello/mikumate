@@ -8,6 +8,7 @@ mod hit;
 mod mascot;
 mod menu;
 mod platform;
+mod ragdoll;
 mod selftest;
 mod ui;
 mod voice;
@@ -67,7 +68,7 @@ fn main() {
             })
             .set(bevy::log::LogPlugin { filter: "wgpu=error,naga=warn,bevy_vrm1=warn".into(), ..default() }),
     )
-    .add_plugins((VrmPlugin, VrmaPlugin, menu::MenuPlugin))
+    .add_plugins((VrmPlugin, VrmaPlugin, menu::MenuPlugin, ragdoll::RagdollPlugin))
     .insert_resource(ClearColor(Color::NONE))
     .insert_resource(GlobalAmbientLight { color: Color::WHITE, brightness: 600.0, ..default() })
     .insert_resource(voice::Voices(voice::list(&cfg)))
@@ -92,9 +93,11 @@ fn main() {
                 desktop::watch,
                 desktop::tweak,
                 poll_cursor,
+                ragdoll::input,
                 mascot::mouse_input,
                 mascot::handle_cmds,
                 mascot::behaviour,
+                ragdoll::simulate,
                 mascot::finish_loading,
             )
                 .chain(),
@@ -112,8 +115,10 @@ fn main() {
         )
             .chain(),
     );
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    app.add_systems(Last, mascot::trim_heap);
     if let Some(dir) = test_dir {
-        app.insert_resource(selftest::Script::new(dir)).add_systems(Update, selftest::run.after(poll_cursor).before(mascot::mouse_input));
+        app.insert_resource(selftest::Script::new(dir)).add_systems(Update, selftest::run.after(poll_cursor).before(ragdoll::input));
     }
     app.run();
 }

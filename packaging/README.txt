@@ -17,13 +17,17 @@ Controls
 - Click: reaction (wave / happy / bashful / bow). Click 5 times fast: backflip.
 - Drag: pick her up. Release: she falls back to the taskbar. Works across monitors: drop her on any display
   and she stands on that display's taskbar/Dock; she also wanders to a monitor right next to hers on her own.
+- Throw her: she bounces off the outer edges of your screens (walls and ceiling), not off into nowhere.
+- Middle-click: ragdoll mode. She goes limp and flops onto the taskbar. Drag any part of her around
+  (she dangles from where you grabbed), throw her into the screen edges, across monitors. Middle-click
+  her again and she gets back up.
 - Double-click: dance.
 - Right-click her or the tray/menu bar icon: menu (dance, sit, bow, size, walk on/off, bubbles, load model, voices, quit).
 - She idles, walks along the taskbar, sits on the taskbar edge, dances, follows your cursor with eyes and head, blinks.
 
 Voice lines (optional)
 Right-click > Open voice folder, then drop audio files named by category:
-  greet_*.ogg  click_*.ogg  drag_*.ogg  drop_*.ogg  idle_*.ogg  dance_*.ogg  sit_*.ogg
+  greet_*.ogg  click_*.ogg  drag_*.ogg  drop_*.ogg  idle_*.ogg  dance_*.ogg  sit_*.ogg  ragdoll_*.ogg  getup_*.ogg
 (ogg/mp3/wav/m4a). Her mouth lip-syncs to the audio. Then Right-click > Reload voices.
 
 Settings are kept in %APPDATA%\MikuMate (Windows) or ~/Library/Application Support/MikuMate (macOS),
