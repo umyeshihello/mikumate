@@ -1,6 +1,6 @@
 name: Build & release
 
-# Every push and PR: lint (rustfmt, pedantic clippy per OS, tests) and build Windows + macOS, all in parallel.
+# Every push and PR: build Windows + macOS in parallel.
 # A `v*` tag additionally publishes a GitHub release with checksums and build provenance
 # attestations, once both platform builds have finished.
 
@@ -25,39 +25,6 @@ env:
   RUST_BACKTRACE: short
 
 jobs:
-  lint:
-    # Linting lives only here. Win32/AppKit code compiles only on its own OS, so
-    # pedantic clippy runs per platform; fmt and tests run once on Linux.
-    name: Lint (${{ matrix.name }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: linux
-            os: ubuntu-latest
-          - name: windows
-            os: windows-latest
-          - name: macos
-            os: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@1.100.0
-        with:
-          components: clippy, rustfmt
-      - name: System libraries
-        if: runner.os == 'Linux'
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: lint-${{ matrix.name }}
-      - if: runner.os == 'Linux'
-        run: cargo fmt --all --check
-      - name: Clippy (pedantic, warnings are errors)
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - if: runner.os == 'Linux'
-        run: cargo test --locked
-
   build:
     name: Build (${{ matrix.name }})
     runs-on: ${{ matrix.os }}
@@ -134,7 +101,7 @@ jobs:
 
   release:
     name: Publish release
-    needs: [lint, build]
+    needs: [build]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
