@@ -1,6 +1,6 @@
 name: Build & release
 
-# Every push and PR: lint (rustfmt, pedantic clippy, tests) and build Windows + macOS in parallel.
+# Every push and PR: lint (rustfmt, pedantic clippy per OS, tests) and build Windows + macOS, all in parallel.
 # A `v*` tag additionally publishes a GitHub release with checksums and build provenance
 # attestations, once both platform builds have finished.
 
@@ -26,22 +26,37 @@ env:
 
 jobs:
   lint:
-    name: Lint & test (Linux)
-    runs-on: ubuntu-latest
+    # Linting lives only here. Win32/AppKit code compiles only on its own OS, so
+    # pedantic clippy runs per platform; fmt and tests run once on Linux.
+    name: Lint (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux
+            os: ubuntu-latest
+          - name: windows
+            os: windows-latest
+          - name: macos
+            os: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
           components: clippy, rustfmt
       - name: System libraries
+        if: runner.os == 'Linux'
         run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: linux
-      - run: cargo fmt --all --check
+          shared-key: lint-${{ matrix.name }}
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check
       - name: Clippy (pedantic, warnings are errors)
         run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - if: runner.os == 'Linux'
+        run: cargo test --locked
 
   build:
     name: Build (${{ matrix.name }})
@@ -60,7 +75,6 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@1.100.0
         with:
-          components: clippy
           targets: ${{ matrix.targets }}
       - uses: Swatinem/rust-cache@v2
         with:
@@ -74,13 +88,6 @@ jobs:
           if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$v" ]]; then
             echo "::error::tag ${GITHUB_REF#refs/tags/} does not match Cargo.toml version $v"; exit 1
           fi
-      # Platform code (Win32 / AppKit) only compiles on its own OS, so lint it here too.
-      - name: Clippy (pedantic, this platform)
-        shell: bash
-        run: |
-          IFS=, read -ra T <<< "${{ matrix.targets }}"
-          for t in "${T[@]}"; do cargo clippy --locked --release --target "$t" -- -D warnings; done
-
       - name: Build & package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

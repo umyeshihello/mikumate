@@ -43,7 +43,7 @@ MIKU_MODEL=/path/model.vrm MIKU_TEST=/tmp/out xvfb-run -a -s "-screen 0 1600x900
 
 `.github/workflows/build.yml`: every push/PR runs rustfmt, pedantic clippy (`-D warnings`) and
 tests on Linux, and builds Windows x64 and macOS universal (arm64 + x86_64, ad-hoc signed) in
-parallel on native runners with cached dependencies (pedantic clippy also runs per platform,
+parallel on native runners with cached dependencies. Linting is only in the lint job (pedantic clippy runs on Linux, Windows and macOS there,
 since the Win32/AppKit code only compiles there). Pushing a tag `vX.Y.Z` that matches
 `Cargo.toml` publishes a release with both zips, `SHA256SUMS.txt`, and build provenance
 attestations once both builds finish.
