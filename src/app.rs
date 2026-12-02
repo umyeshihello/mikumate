@@ -5,7 +5,7 @@
 
 use crate::character::{Character, Loader, bundled_animations};
 use crate::config::Config;
-use crate::desktop::{self, Desktop, Frame, frame_for, window_size};
+use crate::desktop::{self, Desktop, frame_for, window_size};
 use crate::geom::Rect;
 use crate::mascot::{self, Button, Buttons, Cmd, Ctx, HitState, Mate, Say, State, size_units};
 use crate::menu::{self, NativeMenu};
@@ -25,7 +25,8 @@ use winit::window::Window;
 pub struct App {
     pub cfg: Config,
     pub desk: Desktop,
-    pub frame: Frame,
+    /// The desktop rectangle (y down) the overlay window covers.
+    pub frame: Rect,
     /// Global cursor in desktop units, y down.
     pub cursor: Option<Vec2>,
     pub hit: HitState,
@@ -52,8 +53,6 @@ pub struct App {
     start: Instant,
     last: Instant,
     next_watch: f32,
-    #[cfg_attr(not(all(target_os = "linux", target_env = "gnu")), allow(dead_code))]
-    next_trim: f32,
     pub script: Option<Script>,
     pub shot: Option<PathBuf>,
     /// Set to quit; the value is the exit code.
@@ -68,7 +67,7 @@ impl App {
         Self {
             cfg,
             desk,
-            frame: Frame::default(),
+            frame: Rect::default(),
             cursor: None,
             hit: HitState::default(),
             mate: Mate::default(),
@@ -93,7 +92,6 @@ impl App {
             start: Instant::now(),
             last: Instant::now(),
             next_watch: 2.0,
-            next_trim: 5.0,
             script: test_dir.map(Script::new),
             shot: None,
             exit: None,
@@ -120,8 +118,7 @@ impl App {
 
     /// Texture cap for the current size setting and display scale.
     fn texture_cap(&self) -> u32 {
-        let d = self.desk.primary();
-        crate::character::texture_cap(size_units(&self.cfg, &self.desk) * d.scale_factor * d.ui_scale)
+        crate::character::texture_cap(size_units(&self.cfg, &self.desk) * desktop::physical_per_unit(&self.desk))
     }
 
     fn load(&mut self, path: &std::path::Path) {
@@ -157,8 +154,6 @@ impl App {
         let mut cx = Ctx { ch: &mut ch, say: &mut self.says };
         mascot::greet(&mut cx, &mut self.mate, &self.cfg, &self.desk);
         self.ch = Some(ch);
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        mascot::trim_heap();
     }
 
     fn handle_cmds(&mut self) {
@@ -304,7 +299,7 @@ impl App {
         // Window follows her; camera covers the window.
         self.place_window();
         let ppm = self.mate.ppm;
-        let r = self.frame.0;
+        let r = self.frame;
         let (pw, ph) = self.renderer.as_ref().map_or((1, 1), Renderer::size);
         let cam = Camera::ortho(r.min.x / ppm, r.max.x / ppm, -r.max.y / ppm, -r.min.y / ppm, (pw as f32, ph as f32));
         let patch_cam = self.cursor.map(|c| {
@@ -381,11 +376,6 @@ impl App {
             }
         }
         self.buttons.end_frame();
-        #[cfg(all(target_os = "linux", target_env = "gnu"))]
-        if elapsed > self.next_trim {
-            self.next_trim = elapsed + 5.0;
-            mascot::trim_heap();
-        }
     }
 
     fn raw_handle(&self) -> Option<raw_window_handle::RawWindowHandle> {
@@ -397,10 +387,10 @@ impl App {
     fn place_window(&mut self) {
         let size = window_size(size_units(&self.cfg, &self.desk), self.desk.unit());
         let r = frame_for(&self.mate, self.ch.is_some(), size, &self.desk);
-        if self.frame.0 == r {
+        if self.frame == r {
             return;
         }
-        let resized = self.frame.0.size() != r.size();
+        let resized = self.frame.size() != r.size();
         let phys = desktop::physical_per_unit(&self.desk);
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let (pw, ph) = ((r.width() * phys).round() as u32, (r.height() * phys).round() as u32);
@@ -419,6 +409,6 @@ impl App {
         if resized && let Some(rd) = self.renderer.as_mut() {
             rd.resize(pw, ph);
         }
-        self.frame.0 = r;
+        self.frame = r;
     }
 }

@@ -158,11 +158,6 @@ impl Scene {
         }
         None
     }
-
-    #[must_use]
-    pub fn find(&self, name: &str) -> Option<NodeId> {
-        self.nodes.iter().position(|n| n.name == name)
-    }
 }
 
 #[cfg(test)]

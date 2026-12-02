@@ -1,9 +1,9 @@
-//! The mascot: model loading, the behaviour state machine (a port of the Electron
-//! renderer), expressions, gaze, and mouse interaction.
+//! The mascot: the behaviour state machine (a port of the Electron renderer),
+//! expressions, and mouse interaction.
 //!
 //! World units are metres. Behaviour runs in global desktop units with y up (`Mate::p`,
-//! see `desktop.rs`), and each display's orthographic camera maps metres to desktop
-//! units via `ppm`. The VRM itself is never scaled: spring-bone hair physics works in
+//! see `desktop.rs`), and the window's orthographic camera maps metres to desktop units
+//! via `ppm`. The VRM itself is never scaled: spring-bone hair physics works in
 //! world units and breaks when the model is scaled up to pixels.
 
 use crate::character::Character;
@@ -571,13 +571,4 @@ pub fn greet(cx: &mut Ctx<'_>, mate: &mut Mate, cfg: &Config, desk: &Desktop) {
     mate.set_state(State::Emote);
     mate.expr = expr(&[("happy", 0.8)]);
     Mate::say(cx, "greet");
-}
-
-#[cfg(all(target_os = "linux", target_env = "gnu"))]
-pub fn trim_heap() {
-    unsafe extern "C" {
-        fn malloc_trim(pad: usize) -> i32;
-    }
-    // SAFETY: glibc call with no preconditions.
-    unsafe { malloc_trim(0) };
 }

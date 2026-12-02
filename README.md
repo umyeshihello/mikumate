@@ -1,9 +1,10 @@
 # MikuMate
 
-A free Desktop Mate-style desktop mascot for any VRM model, written in Rust
-(Bevy + [`bevy_vrm1`](https://github.com/not-elm/bevy_vrm1)). Windows and macOS (universal).
+A free Desktop Mate-style desktop mascot for any VRM model, written in Rust on `winit` +
+`wgpu`, with VRM support from `crates/vrm` (a port of `@pixiv/three-vrm` and
+`three-vrm-animation`). Windows and macOS (universal).
 
-Version 2.x is a rewrite of the 1.x Electron app with the same features and the same settings
+Version 2.x replaced the 1.x Electron app with the same features and the same settings
 location; 1.x lives in git history (tag `v1.0.1`). The end-user guide is `packaging/README.txt`
 (shipped inside every release zip).
 
@@ -11,15 +12,19 @@ location; 1.x lives in git history (tag `v1.0.1`). The end-user guide is `packag
 
 | Path | What |
 | --- | --- |
-| `src/vrm0.rs` | VRM 0.x → 1.0 converter on raw GLB bytes (`bevy_vrm1` only reads 1.0). Ports `three-vrm`'s 0.x import semantics. |
-| `src/mascot.rs` | Model loading, behaviour state machine, expressions, gaze, mouse interaction |
-| `src/hit.rs` | Pixel-exact click-through hit test (64×64 readback camera under the cursor) |
-| `src/ragdoll.rs` | Middle-click ragdoll: Verlet joints, display "rooms" as walls/floors/ceilings, bone posing after animation |
+| `crates/vrm` | VRM 0.x/1.0 + VRMA loading and runtime (humanoid, expressions, look-at, spring bones, constraints, MToon parameters); see its README |
+| `src/main.rs` | Window and event loop (`winit`), logging, crash log |
+| `src/app.rs` | App state and the per-frame update, in a fixed order |
+| `src/render.rs`, `src/shaders/` | `wgpu` renderer: GPU skinning, morph targets, MToon + outlines, overlays, hit-test patch, screenshots |
+| `src/character.rs` | Background model loading, clips, head turn, expressions |
+| `src/mascot.rs` | Behaviour state machine and mouse interaction |
+| `src/hit.rs` | Pixel-exact click-through hit test (64×64 patch under the cursor, read back asynchronously) |
+| `src/ragdoll.rs` | Middle-click ragdoll: Verlet joints, display "rooms" as walls/floors/ceilings |
 | `src/desktop.rs` | Multi-display: all displays in one desktop space; a single overlay window follows her across them |
 | `src/platform.rs` | Displays + work areas, global cursor, moving/tweaking the window (Win32 / AppKit / X11 for dev) |
 | `src/menu.rs` | Native context + tray menu (`muda`, `tray-icon`), file dialog (`rfd`) |
 | `src/voice.rs` | Voice lines (`rodio`) with RMS-envelope lip sync |
-| `src/ui.rs` | Speech bubble and no-model hint |
+| `src/ui.rs` | Speech bubble and no-model hint (`tiny-skia`, `ab_glyph`) |
 | `src/selftest.rs` | Scripted self-test with screenshots |
 | `assets/` | Bundled into the binary: 15 `.vrma` clips, icon, font |
 | `packaging/` | `Info.plist`, user README shipped in the zips |

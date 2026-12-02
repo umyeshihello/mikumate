@@ -27,8 +27,7 @@ pub fn bundled_animations() -> Vec<(&'static str, VrmAnimation)> {
         .collect()
 }
 
-/// Head turn toward the cursor (what `bevy_vrm1`'s `BodyTracking` did: head only, with
-/// yaw/pitch limits and exponential smoothing).
+/// Head turn toward the cursor: head only, with yaw/pitch limits and exponential smoothing.
 const HEAD_YAW_MAX: f32 = 40.0;
 const HEAD_PITCH_MAX: f32 = 26.0;
 const HEAD_SMOOTHING: f32 = 6.0;
@@ -103,7 +102,7 @@ impl Character {
     /// Play the current clip backwards from where it is at `speed` (standing up = the
     /// sit clip reversed, as the Electron build did with a negative `timeScale`).
     pub fn reverse_current(&mut self, speed: f32) {
-        if let Some(a) = self.mixer.actions.last_mut() {
+        if let Some(a) = self.mixer.current_mut() {
             a.speed = -speed;
         }
     }

@@ -108,7 +108,6 @@ pub struct Material {
     pub transparent: bool,
     pub depth_write: bool,
     pub is_outline: bool,
-    pub v0_compat_shade: bool,
 
     pub color: Vec3,
     pub opacity: f32,
@@ -163,7 +162,6 @@ impl Default for Material {
             transparent: false,
             depth_write: true,
             is_outline: false,
-            v0_compat_shade: false,
             color: Vec3::ONE,
             opacity: 1.0,
             map: None,

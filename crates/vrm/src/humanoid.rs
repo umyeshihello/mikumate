@@ -196,8 +196,6 @@ pub struct Humanoid {
     pub auto_update_human_bones: bool,
     pub raw: Rig,
     pub normalized: Rig,
-    /// `normalizedHumanBonesRoot`.
-    pub normalized_root: NodeId,
     parent_world_rotations: BTreeMap<HumanBone, Quat>,
     bone_rotations: BTreeMap<HumanBone, Quat>,
 }
@@ -245,7 +243,7 @@ impl Humanoid {
         }
         scene.update_world_matrix(root, true, true);
         let normalized = Rig::new(scene, rig_bones);
-        Ok(Self { auto_update_human_bones: true, raw, normalized, normalized_root: root, parent_world_rotations, bone_rotations })
+        Ok(Self { auto_update_human_bones: true, raw, normalized, parent_world_rotations, bone_rotations })
     }
 
     #[must_use]

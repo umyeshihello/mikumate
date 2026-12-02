@@ -81,7 +81,7 @@ impl Script {
             3 => {
                 script.hit_body = hit.over_char;
                 // Inside the window but off the character.
-                *cursor = Some(frame.0.min + Vec2::splat(4.0));
+                *cursor = Some(frame.min + Vec2::splat(4.0));
                 2.0
             }
             4 => {
@@ -164,7 +164,7 @@ impl Script {
                     mate.p.x,
                     mate.p.y,
                     desk.ground(on),
-                    frame.0
+                    frame
                 );
                 mate.go_idle(&mut cx);
                 mate.walk_target = d0.min.x + d0.width() * 0.6;

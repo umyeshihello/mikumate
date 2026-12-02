@@ -2,7 +2,7 @@
 //!
 //! Both are drawn on the CPU (`tiny-skia` shapes, `ab_glyph` text) into small premultiplied
 //! RGBA images whenever their text changes; the renderer draws them as textured quads
-//! over the character. Metrics are logical pixels, as in the Electron/Bevy builds.
+//! over the character. Metrics are logical pixels.
 
 // Pixel maths: values are small, non-negative and rounded on purpose.
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_possible_wrap)]

@@ -88,11 +88,6 @@ impl Primitive {
         *self = Self { material: self.material, triangles: self.triangles, ..Self::default() };
     }
 
-    #[must_use]
-    pub fn vertex_count(&self) -> usize {
-        self.positions.len()
-    }
-
     /// Triangle vertex indices (generated for non-indexed geometry).
     #[must_use]
     pub fn triangle_indices(&self) -> Vec<u32> {
@@ -172,6 +167,7 @@ pub struct LoadOptions {
 }
 
 pub struct Model {
+    /// The glTF JSON (`Vrm::load` takes it once the VRM extensions are read).
     pub json: Value,
     pub scene: Scene,
     /// The group holding the glTF scene's root nodes (`gltf.scene`).
@@ -201,7 +197,7 @@ impl Model {
     pub fn load(gltf: &Gltf, options: LoadOptions) -> Result<Self> {
         let json = gltf.json.clone();
         let mut scene = Scene::default();
-        let nodes = json["nodes"].as_array().cloned().unwrap_or_default();
+        let nodes: &[Value] = json["nodes"].as_array().map_or(&[], Vec::as_slice);
         for (i, def) in nodes.iter().enumerate() {
             let mut n = Node::new(def["name"].as_str().map_or_else(|| format!("node_{i}"), str::to_owned));
             if let Some(m) = f32_array::<16>(&def["matrix"]) {

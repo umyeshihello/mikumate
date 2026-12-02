@@ -308,13 +308,6 @@ pub struct Action {
     fade_duration: f32,
 }
 
-impl Action {
-    #[must_use]
-    pub fn finished(&self, clips: &[Clip]) -> bool {
-        !self.looping && if self.speed < 0.0 { self.time <= 0.0 } else { self.time >= clips[self.clip].duration }
-    }
-}
-
 /// A small `AnimationMixer`: cross-fades between clips and writes the blended pose into
 /// the normalized humanoid rig (absolute local rotations, like three's mixer binding to
 /// `Normalized_*.quaternion`).
@@ -351,11 +344,6 @@ impl Mixer {
     }
 
     /// The most recently started action.
-    #[must_use]
-    pub fn current(&self) -> Option<&Action> {
-        self.actions.last()
-    }
-
     pub fn current_mut(&mut self) -> Option<&mut Action> {
         self.actions.last_mut()
     }

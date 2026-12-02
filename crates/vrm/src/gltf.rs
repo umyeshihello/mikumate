@@ -235,7 +235,8 @@ fn decode_data_uri(uri: &str) -> Result<Vec<u8>> {
     Ok(base64::engine::general_purpose::STANDARD.decode(data)?)
 }
 
-/// Build a minimal GLB from JSON and one binary buffer (tests and tools).
+/// Build a minimal GLB from JSON and one binary buffer.
+#[cfg(test)]
 #[must_use]
 pub fn write_glb(json: &Value, bin: &[u8]) -> Vec<u8> {
     let mut j = serde_json::to_vec(json).unwrap_or_default();

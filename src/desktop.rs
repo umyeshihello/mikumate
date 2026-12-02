@@ -113,10 +113,6 @@ impl Desktop {
     }
 }
 
-/// The desktop rectangle (y down) the overlay window currently covers.
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct Frame(pub Rect);
-
 /// Window size in desktop units for a character of `s` units: room for wide poses,
 /// tilting while dragged, legs dangling below the feet, and the bubble above the head.
 #[must_use]
@@ -141,9 +137,9 @@ pub fn frame_for(mate: &Mate, model_ready: bool, size: Vec2, desk: &Desktop) -> 
 #[must_use]
 pub fn initial_window(desk: &Desktop, cfg: &Config) -> ((i32, i32), (u32, u32)) {
     let size = window_size(size_units(cfg, desk), desk.unit());
-    let d = desk.primary();
-    let phys = size * d.scale_factor * d.ui_scale;
-    let pos = (d.rect.center() - size / 2.0) * d.scale_factor * d.ui_scale;
+    let k = physical_per_unit(desk);
+    let phys = size * k;
+    let pos = (desk.primary().rect.center() - size / 2.0) * k;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     ((pos.x as i32, pos.y as i32), (phys.x as u32, phys.y as u32))
 }

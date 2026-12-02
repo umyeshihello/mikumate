@@ -31,7 +31,7 @@ pub mod spring_bone;
 pub mod v0compat;
 
 use anyhow::{Context, Result, anyhow};
-use glam::{Mat4, Quat};
+use glam::Quat;
 use serde_json::Value;
 
 pub use animation::{Clip, Mixer, VrmAnimation, load_vrma};
@@ -52,14 +52,12 @@ pub enum MetaVersion {
     V1,
 }
 
-/// `VRMMeta` (the common fields of `VRM0Meta` and `VRM1Meta`; the rest is in `raw`).
+/// `VRMMeta`: the common fields of `VRM0Meta` and `VRM1Meta`.
 #[derive(Clone, Debug)]
 pub struct Meta {
-    pub version: MetaVersion,
     pub name: String,
     pub authors: Vec<String>,
     pub model_version: Option<String>,
-    pub raw: Value,
 }
 
 impl Meta {
@@ -75,11 +73,9 @@ impl Meta {
                 log::warn!("VRMMetaLoaderPlugin: The license url \"{lic}\" is not accepted by three-vrm's default options");
             }
             return Some(Self {
-                version: MetaVersion::V1,
                 name: m["name"].as_str().unwrap_or_default().to_owned(),
                 authors: m["authors"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
                 model_version: m["version"].as_str().map(str::to_owned),
-                raw: m.clone(),
             });
         }
         let m = &json["extensions"]["VRM"]["meta"];
@@ -87,11 +83,9 @@ impl Meta {
             return None;
         }
         Some(Self {
-            version: MetaVersion::V0,
             name: m["title"].as_str().unwrap_or_default().to_owned(),
             authors: m["author"].as_str().map_or_else(Vec::new, |a| vec![a.to_owned()]),
             model_version: m["version"].as_str().map(str::to_owned),
-            raw: m.clone(),
         })
     }
 }
@@ -170,7 +164,6 @@ pub struct Vrm {
     pub humanoid: Humanoid,
     pub expressions: Option<expressions::ExpressionManager>,
     pub look_at: Option<look_at::LookAt>,
-    pub first_person: Option<FirstPerson>,
     pub spring_bones: Option<spring_bone::SpringBoneManager>,
     pub constraints: Option<constraint::ConstraintManager>,
 }
@@ -185,7 +178,8 @@ impl Vrm {
         }
         let mut model = Model::load(&gltf, model::LoadOptions { meshes: true, animations: false })?;
         drop(gltf);
-        let json = model.json.clone();
+        // The JSON is only needed while loading.
+        let json = std::mem::take(&mut model.json);
         let meta_version = if is_vrm1(&json) { MetaVersion::V1 } else { MetaVersion::V0 };
         let meta = Meta::load(&json);
         let bones = humanoid::read_bones(&json).ok_or_else(|| anyhow!("not a VRM: no humanoid"))?;
@@ -201,7 +195,7 @@ impl Vrm {
         }
         let spring_bones = spring_bone::load(&json, &mut model.scene);
         let constraints = constraint::load(&json, &model.scene)?;
-        Ok(Self { model, meta_version, meta, humanoid, expressions, look_at, first_person, spring_bones, constraints })
+        Ok(Self { model, meta_version, meta, humanoid, expressions, look_at, spring_bones, constraints })
     }
 
     /// `VRMUtils.rotateVRM0`: VRM 0.x models face -Z; turn them to face +Z like 1.0.
@@ -245,18 +239,6 @@ impl Vrm {
         }
         for m in &mut self.model.materials {
             m.update(delta);
-        }
-    }
-
-    /// Skinning matrices for draw item `draw` (`bone.matrixWorld * boneInverse *
-    /// bindMatrix`); a skinned vertex's world position is `Σ wᵢ · Mᵢ · p`.
-    #[must_use]
-    pub fn joint_matrices(&self, draw: usize) -> Vec<Mat4> {
-        let m = &self.model;
-        let d = &m.draws[draw];
-        match m.scene.nodes[d.node].skin.and_then(|s| m.skins.get(s)) {
-            Some(s) => s.joints.iter().zip(&s.inverse_bind_matrices).map(|(&j, ibm)| m.scene.nodes[j].world * *ibm * d.bind).collect(),
-            None => vec![m.scene.nodes[d.node].world],
         }
     }
 }
