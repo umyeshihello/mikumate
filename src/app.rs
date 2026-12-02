@@ -151,6 +151,7 @@ impl App {
         }
         log::info!("model loaded {} height {:.2} clips {}", ch.title, ch.height, self.anims.len());
         self.mate.hips_sit = ch.hips_rest * self.sit_ratio();
+        self.mate.sit_pose = self.anims.iter().find(|(k, _)| *k == "sit").is_some_and(|(_, a)| crate::assets::starts_seated(a));
         let mut cx = Ctx { ch: &mut ch, say: &mut self.says };
         mascot::greet(&mut cx, &mut self.mate, &self.cfg, &self.desk);
         self.ch = Some(ch);

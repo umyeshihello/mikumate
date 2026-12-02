@@ -80,6 +80,8 @@ pub struct Mate {
     pub model_height: f32,
     pub hips_rest: f32,
     pub hips_sit: f32,
+    /// The sit clips are seated loops (cross-fade in and out) rather than a sit-down motion.
+    pub sit_pose: bool,
     pub current: &'static str,
     pub once_left: Option<f32>,
     pub click_count: u32,
@@ -113,6 +115,7 @@ impl Default for Mate {
             model_height: 1.5,
             hips_rest: 0.9,
             hips_sit: 0.5,
+            sit_pose: false,
             current: "",
             once_left: None,
             click_count: 0,
@@ -124,6 +127,8 @@ impl Default for Mate {
     }
 }
 
+/// Cross-fade time into and out of a seated loop.
+const SIT_FADE: f32 = 0.6;
 const DANCES: [&str; 3] = ["samba", "wavedance", "uprock"];
 const EXPRESSIONS: [&str; 5] = ["happy", "relaxed", "surprised", "sad", "angry"];
 
@@ -186,9 +191,9 @@ impl Mate {
         if self.current == name && !once && self.once_left.is_none() {
             return true;
         }
-        cx.ch.play(name, once, fade);
+        let Some(d) = cx.ch.play(name, once, fade) else { return false };
         self.current = name;
-        self.once_left = if once { cx.ch.duration(name) } else { None };
+        self.once_left = once.then_some(d);
         true
     }
 
@@ -225,15 +230,25 @@ impl Mate {
         }
         self.set_state(State::SittingDown);
         self.facing_goal = 0.0;
-        self.play(cx, "sit", true, 0.25);
+        if self.sit_pose {
+            self.play(cx, "sit", false, SIT_FADE);
+            self.once_left = Some(SIT_FADE);
+        } else {
+            self.play(cx, "sit", true, 0.25);
+        }
         self.expr = expr(&[("relaxed", 0.6)]);
         Self::say(cx, "sit");
     }
 
-    /// Stand up by playing the sit clip backwards.
+    /// Stand up: cross-fade out of a seated loop, or play the sit-down clip backwards.
     pub fn stand_up(&mut self, cx: &mut Ctx<'_>) {
-        cx.ch.reverse_current(1.3);
-        self.once_left = cx.ch.duration("sit").map(|d| d / 1.3);
+        if self.sit_pose {
+            self.play(cx, "idle", false, SIT_FADE);
+            self.once_left = Some(SIT_FADE);
+        } else {
+            cx.ch.reverse_current(1.3);
+            self.once_left = cx.ch.current_duration().map(|d| d / 1.3);
+        }
         self.set_state(State::StandingUp);
     }
 
@@ -329,6 +344,7 @@ impl Mate {
     }
 
     /// One behaviour step (Electron's `update(dt)`).
+    #[allow(clippy::too_many_lines)] // one match over the behaviour states
     pub fn step(&mut self, cx: &mut Ctx<'_>, dt: f32, cfg: &Config, desk: &Desktop, cursor: Option<Vec2>, hips_local_y: f32) {
         self.state_time += dt;
         if let Some(left) = self.once_left.as_mut() {
@@ -369,7 +385,14 @@ impl Mate {
             }
             State::Sitting => {
                 if self.state_time > self.next_think {
-                    self.stand_up(cx);
+                    if self.sit_pose && rnd() < 0.5 {
+                        // Another seated loop (stretch, swing legs, ...) before getting up.
+                        cx.ch.play("sit", false, SIT_FADE);
+                        self.state_time = 0.0;
+                        self.next_think = 6.0 + rnd() * 8.0;
+                    } else {
+                        self.stand_up(cx);
+                    }
                 }
             }
             State::Held => {
