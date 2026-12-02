@@ -38,6 +38,7 @@ fn main() {
     let desk = Desktop::detect();
     let (position, resolution) = desktop::initial_window(&desk, &cfg);
 
+    install_crash_log();
     let mut app = App::new();
     assets::register(&mut app);
     app.add_plugins(
@@ -66,7 +67,7 @@ fn main() {
                 primary_cursor_options: Some(CursorOptions { hit_test: false, ..default() }),
                 ..default()
             })
-            .set(bevy::log::LogPlugin { filter: "wgpu=error,naga=warn,bevy_vrm1=warn".into(), ..default() }),
+            .set(bevy::log::LogPlugin { filter: "wgpu=error,naga=warn,bevy_vrm1=warn".into(), custom_layer: log_file_layer, ..default() }),
     )
     .add_plugins((VrmPlugin, VrmaPlugin, menu::MenuPlugin, ragdoll::RagdollPlugin))
     .insert_resource(ClearColor(Color::NONE))
@@ -121,6 +122,39 @@ fn main() {
         app.insert_resource(selftest::Script::new(dir)).add_systems(Update, selftest::run.after(poll_cursor).before(ragdoll::input));
     }
     app.run();
+}
+
+/// `<settings folder>/mikumate.log`: this run's log (release builds have no console on
+/// Windows). The previous run's log is kept as `mikumate.prev.log`.
+fn log_file_layer(_app: &mut App) -> Option<bevy::log::BoxedLayer> {
+    let dir = config::user_data_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join("mikumate.log");
+    let _ = std::fs::rename(&path, dir.join("mikumate.prev.log"));
+    let file = std::fs::File::create(path).ok()?;
+    Some(Box::new(bevy::log::tracing_subscriber::fmt::layer().with_ansi(false).with_writer(std::sync::Mutex::new(file))))
+}
+
+/// Append every panic (message, location, backtrace) to `<settings folder>/crash.log`.
+fn install_crash_log() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let path = config::user_data_dir().join("crash.log");
+        let _ = std::fs::create_dir_all(config::user_data_dir());
+        let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let thread = std::thread::current();
+        let text = format!(
+            "---- MikuMate {} crashed (unix time {secs}, thread {:?})\n{info}\n{}\n",
+            env!("CARGO_PKG_VERSION"),
+            thread.name().unwrap_or("?"),
+            std::backtrace::Backtrace::force_capture()
+        );
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+            use std::io::Write as _;
+            let _ = f.write_all(text.as_bytes());
+        }
+        previous(info);
+    }));
 }
 
 /// Cursor and display queries go through `AppKit` on macOS, which requires the main thread.

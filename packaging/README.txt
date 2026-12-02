@@ -30,6 +30,9 @@ Right-click > Open voice folder, then drop audio files named by category:
   greet_*.ogg  click_*.ogg  drag_*.ogg  drop_*.ogg  idle_*.ogg  dance_*.ogg  sit_*.ogg  ragdoll_*.ogg  getup_*.ogg
 (ogg/mp3/wav/m4a). Her mouth lip-syncs to the audio. Then Right-click > Reload voices.
 
+Something went wrong? Send mikumate.log (this run), mikumate.prev.log (the run before) and crash.log
+from the settings folder below.
+
 Settings are kept in %APPDATA%\MikuMate (Windows) or ~/Library/Application Support/MikuMate (macOS),
 the same place as MikuMate 1.x, so your model, size and voices carry over.
 
