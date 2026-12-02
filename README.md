@@ -1,56 +1,53 @@
 # MikuMate
 
-A free Desktop Mate-style desktop mascot (Electron + three-vrm) for any VRM model.
+A free Desktop Mate-style desktop mascot for any VRM model, written in Rust
+(Bevy + [`bevy_vrm1`](https://github.com/not-elm/bevy_vrm1)). Windows and macOS (universal).
 
-## Dev
+Version 2.x is a rewrite of the 1.x Electron app with the same features and the same settings
+location; 1.x lives in git history (tag `v1.0.1`). The end-user guide is `packaging/README.txt`
+(shipped inside every release zip).
 
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/vrm0.rs` | VRM 0.x → 1.0 converter on raw GLB bytes (`bevy_vrm1` only reads 1.0). Ports `three-vrm`'s 0.x import semantics. |
+| `src/mascot.rs` | Model loading, behaviour state machine, expressions, gaze, mouse interaction |
+| `src/hit.rs` | Pixel-exact click-through hit test (64×64 readback camera under the cursor) |
+| `src/platform.rs` | Work area, global cursor, overlay window tweaks (Win32 / AppKit / X11 for dev) |
+| `src/menu.rs` | Native context + tray menu (`muda`, `tray-icon`), file dialog (`rfd`) |
+| `src/voice.rs` | Voice lines (`rodio`) with RMS-envelope lip sync |
+| `src/ui.rs` | Speech bubble and no-model hint |
+| `src/selftest.rs` | Scripted self-test with screenshots |
+| `assets/` | Bundled into the binary: 15 `.vrma` clips, icon, font |
+| `packaging/` | `Info.plist`, user README shipped in the zips |
+
+## Develop
+
+```sh
+cargo run                                  # put a .vrm in ./models or pick one on first launch
+cargo clippy --all-targets -- -D warnings  # clippy::pedantic is enabled in Cargo.toml
+cargo test
 ```
-npm install
-npm start                      # put a .vrm in models/ or pick one on first launch
-npm run build:win | build:mac | build:linux
+
+Linux needs `libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev`. Linux is a
+development target only (no tray menu); releases are Windows and macOS.
+
+Headless self-test (one screenshot per state, plus a click-through hit-test check in the log):
+
+```sh
+MIKU_MODEL=/path/model.vrm MIKU_TEST=/tmp/out xvfb-run -a -s "-screen 0 1600x900x24" cargo run --release
 ```
 
-macOS builds made on Linux must be ad-hoc signed afterwards: `rcodesign sign build/MikuMate-darwin-<arch>/MikuMate.app`, zipped with `zip -ry`.
+## CI/CD
 
-Headless self-test (screenshots of every state into a folder):
+`.github/workflows/build.yml`: every push/PR runs rustfmt, pedantic clippy (`-D warnings`) and
+tests on Linux, and builds Windows x64 and macOS universal (arm64 + x86_64, ad-hoc signed) in
+parallel on native runners with cached dependencies (pedantic clippy also runs per platform,
+since the Win32/AppKit code only compiles there). Pushing a tag `vX.Y.Z` that matches
+`Cargo.toml` publishes a release with both zips, `SHA256SUMS.txt`, and build provenance
+attestations once both builds finish.
 
+```sh
+gh attestation verify MikuMate-2.0.0-windows-x64.zip --repo umyeshihello/mikumate
 ```
-MIKU_MODEL=/path/model.vrm MIKU_TEST=/tmp/out xvfb-run -a -s "-screen 0 1600x900x24" npx electron . --no-sandbox --ignore-gpu-blocklist --use-angle=swiftshader
-```
-
-## User guide
-
-```
-MikuMate - a free Desktop Mate style desktop mascot for any VRM model
-=====================================================================
-
-Windows: unzip, run MikuMate.exe. If SmartScreen warns: More info > Run anyway.
-macOS:   unzip, drag MikuMate.app to Applications. First launch: right-click MikuMate.app > Open > Open
-         (it is not notarized by Apple). If macOS says it is "damaged", run in Terminal:
-           xattr -cr /Applications/MikuMate.app
-         Pick MikuMate-mac-arm64 for M1/M2/M3/M4 Macs and MikuMate-mac-x64 for Intel Macs.
-         She lives in the menu bar (teal M icon), not the Dock.
-
-First launch asks for a .vrm file. Or drop one into the "models" folder next to MikuMate.exe (Windows) or into ~/Library/Application Support/MikuMate/models (macOS).
-
-Controls
-- Hover her: the window becomes clickable only over her body, the rest of the screen stays click-through.
-- Click: reaction (wave / happy / bashful / bow). Click 5 times fast: backflip.
-- Drag: pick her up. Release: she falls back to the taskbar.
-- Double-click: dance.
-- Right-click her or the tray icon: menu (dance, sit, bow, size, walk on/off, bubbles, load model, voices, quit).
-- She idles, walks along the taskbar, sits on the taskbar edge, dances, follows your cursor with eyes and head, blinks.
-
-Voice lines (optional)
-Right-click > Open voice folder, then drop audio files named by category:
-  greet_*.ogg  click_*.ogg  drag_*.ogg  drop_*.ogg  idle_*.ogg  dance_*.ogg  sit_*.ogg
-(ogg/mp3/wav/m4a). Her mouth lip-syncs to the audio. Then Right-click > Reload voices.
-
-Free Miku VRM models that work (download needs a free pixiv/BOOTH account)
-- ROLOCK "Hatsune Miku" VRM (free, "use freely", PCL): https://booth.pm/ja/items/6690538
-- Daily-style Miku VRM (free, personal use, VN3): https://booth.pm/ja/items/7262880
-- rurune-style Miku VRM (free, mod OK, no redistribution): https://booth.pm/ja/items/7253804
-- Dahlia "Hatsune Miku V4X" (free, VRoid Hub, non-commercial): https://hub.vroid.com/characters/7032412562763742257/models/8129529860751927903
-All must follow Crypton's Piapro Character License / character guidelines (non-commercial fan use).
-
-Animations: 15 .vrma clips from https://shapeweld.com/tools/vrm-animations (free to use).```

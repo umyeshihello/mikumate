@@ -1,0 +1,163 @@
+name: Build & release
+
+# Every push and PR: lint (rustfmt, pedantic clippy, tests) and build Windows + macOS in parallel.
+# A `v*` tag additionally publishes a GitHub release with checksums and build provenance
+# attestations, once both platform builds have finished.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  CARGO_NET_RETRY: 10
+  RUST_BACKTRACE: short
+
+jobs:
+  lint:
+    name: Lint & test (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - name: System libraries
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux
+      - run: cargo fmt --all --check
+      - name: Clippy (pedantic, warnings are errors)
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  build:
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            targets: x86_64-pc-windows-msvc
+          - name: mac-universal
+            os: macos-latest
+            targets: aarch64-apple-darwin,x86_64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.targets }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: ${{ matrix.name }}
+      - name: Version
+        id: ver
+        shell: bash
+        run: |
+          v=$(cargo metadata --no-deps --format-version 1 | python3 -c 'import json,sys; print(json.load(sys.stdin)["packages"][0]["version"])')
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* && "${GITHUB_REF#refs/tags/v}" != "$v" ]]; then
+            echo "::error::tag ${GITHUB_REF#refs/tags/} does not match Cargo.toml version $v"; exit 1
+          fi
+      # Platform code (Win32 / AppKit) only compiles on its own OS, so lint it here too.
+      - name: Clippy (pedantic, this platform)
+        shell: bash
+        run: |
+          IFS=, read -ra T <<< "${{ matrix.targets }}"
+          for t in "${T[@]}"; do cargo clippy --locked --release --target "$t" -- -D warnings; done
+
+      - name: Build & package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          $name = "MikuMate-${{ steps.ver.outputs.version }}-windows-x64"
+          New-Item -ItemType Directory -Force "pkg/$name/models" | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/mikumate.exe "pkg/$name/MikuMate.exe"
+          Copy-Item packaging/README.txt "pkg/$name/README.txt"
+          Copy-Item packaging/models-README.txt "pkg/$name/models/README.txt"
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Compress-Archive -Path "pkg/$name" -DestinationPath "dist/$name.zip"
+
+      - name: Build & package (macOS universal)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=${{ steps.ver.outputs.version }}
+          cargo build --locked --release --target aarch64-apple-darwin
+          cargo build --locked --release --target x86_64-apple-darwin
+          app=pkg/MikuMate.app
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" pkg/models dist
+          lipo -create -output "$app/Contents/MacOS/MikuMate" \
+            target/aarch64-apple-darwin/release/mikumate target/x86_64-apple-darwin/release/mikumate
+          lipo -info "$app/Contents/MacOS/MikuMate"
+          cp assets/icons/icon.icns "$app/Contents/Resources/icon.icns"
+          sed "s/@VERSION@/$v/g" packaging/Info.plist > "$app/Contents/Info.plist"
+          plutil -lint "$app/Contents/Info.plist"
+          # Ad-hoc signature: Apple Silicon refuses to run unsigned code at all.
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          cp packaging/README.txt pkg/README.txt
+          cp packaging/models-README.txt pkg/models/README.txt
+          (cd pkg && ditto -c -k --sequesterRsrc --keepParent MikuMate.app "../dist/MikuMate-$v-mac-universal.zip" \
+            && zip -qr "../dist/MikuMate-$v-mac-universal.zip" README.txt models)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish release
+    needs: [lint, build]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Checksums
+        working-directory: dist
+        run: sha256sum *.zip | tee SHA256SUMS.txt
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v3
+        with:
+          subject-path: dist/*.zip
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          {
+            echo "Windows: unzip and run MikuMate.exe. macOS (Apple Silicon and Intel): unzip, move MikuMate.app to Applications, right-click > Open the first time."
+            echo
+            echo "Verify a download: \`gh attestation verify <file> --repo ${{ github.repository }}\`"
+            echo
+            echo '```'
+            cat dist/SHA256SUMS.txt
+            echo '```'
+          } > notes.md
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS.txt --repo "${{ github.repository }}" --title "MikuMate $TAG" --notes-file notes.md --verify-tag
