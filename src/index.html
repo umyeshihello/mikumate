@@ -1,0 +1,43 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-9H0qWdmMkU7awHH+CulnWx9EJbmEou812Ia8TP9da5I='; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob: file:; connect-src 'self' blob: data:">
+<title>MikuMate</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: transparent; user-select: none; }
+  canvas { display: block; }
+  #bubble {
+    position: absolute; display: none; max-width: 240px; padding: 8px 14px;
+    font: 600 15px/1.35 "Segoe UI", "Noto Sans", "Hiragino Sans", sans-serif; color: #1b3b3f;
+    background: #ffffff; border: 2px solid #39c5bb; border-radius: 16px;
+    box-shadow: 0 3px 10px rgba(0,0,0,.18); transform: translate(-50%, -100%); white-space: pre-wrap; text-align: center;
+  }
+  #bubble::after {
+    content: ""; position: absolute; left: 50%; bottom: -9px; margin-left: -8px;
+    border: 8px solid transparent; border-top-color: #39c5bb; border-bottom: 0;
+  }
+  #hint {
+    position: absolute; left: 50%; top: 40%; transform: translate(-50%,-50%); display: none;
+    padding: 18px 26px; background: rgba(20,40,44,.92); color: #fff; border-radius: 14px;
+    font: 15px/1.5 "Segoe UI", "Noto Sans", sans-serif; text-align: center; cursor: pointer;
+    border: 2px solid #39c5bb;
+  }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "../node_modules/three/build/three.module.js",
+    "three/addons/": "../node_modules/three/examples/jsm/",
+    "@pixiv/three-vrm": "../node_modules/@pixiv/three-vrm/lib/three-vrm.module.js",
+    "@pixiv/three-vrm-animation": "../node_modules/@pixiv/three-vrm-animation/lib/three-vrm-animation.module.js"
+  }
+}
+</script>
+</head>
+<body>
+<div id="bubble"></div>
+<div id="hint">No VRM model loaded yet.<br><b>Click here to choose a Miku .vrm file</b><br><small>(or put one in the "models" folder next to the app)</small></div>
+<script type="module" src="./renderer.js"></script>
+</body>
+</html>
