@@ -188,18 +188,40 @@ impl Character {
     }
 }
 
-/// Bind-pose height (like three's `Box3.setFromObject`, from the feet or the root) and
-/// hips height above the root.
+/// Rest-pose height from the feet (or the root) and hips height above the root.
+///
+/// Like three's `Box3.setFromObject`, skinned vertices are measured with the skeleton
+/// applied (`SkinnedMesh.computeBoundingBox`): some exporters store the mesh in another
+/// space (e.g. Z-up) and only the bones put it upright.
 fn measure(vrm: &Vrm) -> (f32, f32) {
     let m = &vrm.model;
     let root_y = m.scene.world_position(m.root).y;
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     for d in &m.draws {
-        let w = m.scene.nodes[d.node].world;
-        for p in &m.meshes[d.mesh].primitives[d.primitive].positions {
-            let y = w.transform_point3(Vec3::from(*p)).y - root_y;
-            lo = lo.min(y);
-            hi = hi.max(y);
+        let p = &m.meshes[d.mesh].primitives[d.primitive];
+        let skin = m.scene.nodes[d.node].skin.and_then(|s| m.skins.get(s)).filter(|_| p.joints.is_some() && p.weights.is_some());
+        let palette: Option<Vec<glam::Mat4>> =
+            skin.map(|s| s.joints.iter().zip(&s.inverse_bind_matrices).map(|(&j, ibm)| m.scene.nodes[j].world * *ibm * d.bind).collect());
+        let node_world = m.scene.nodes[d.node].world;
+        for (k, v) in p.positions.iter().enumerate() {
+            let v = Vec3::from(*v);
+            let w = match (&palette, &p.joints, &p.weights) {
+                (Some(pal), Some(js), Some(ws)) => {
+                    let (j, wt) = (js[k], ws[k]);
+                    let mut acc = Vec3::ZERO;
+                    for i in 0..4 {
+                        if wt[i] > 0.0
+                            && let Some(mat) = pal.get(usize::from(j[i]))
+                        {
+                            acc += mat.transform_point3(v) * wt[i];
+                        }
+                    }
+                    acc
+                }
+                _ => node_world.transform_point3(v),
+            };
+            lo = lo.min(w.y - root_y);
+            hi = hi.max(w.y - root_y);
         }
     }
     let height = if hi < lo { 1.5 } else { (hi - lo.min(0.0)).max(0.5) };
