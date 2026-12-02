@@ -46,6 +46,8 @@ pub struct Character {
     base: Quat,
     head_yaw: f32,
     head_pitch: f32,
+    /// Texture size cap this model was loaded with.
+    pub texture_cap: u32,
     /// Weight of the head turn (0..1).
     pub head_weight: f32,
     /// World point the eyes and head look at.
@@ -53,7 +55,7 @@ pub struct Character {
 }
 
 impl Character {
-    fn new(mut vrm: Vrm, anims: &[(&'static str, VrmAnimation)], title: String) -> Self {
+    fn new(mut vrm: Vrm, anims: &[(&'static str, VrmAnimation)], title: String, texture_cap: u32) -> Self {
         let base = if vrm.meta_version == MetaVersion::V0 { Quat::from_rotation_y(std::f32::consts::PI) } else { Quat::IDENTITY };
         let root = vrm.root();
         vrm.model.scene.nodes[root].rotation = base;
@@ -65,7 +67,20 @@ impl Character {
             mixer.clips.push(Clip::new(a, &vrm));
         }
         let (height, hips_rest) = measure(&vrm);
-        Self { vrm, mixer, clips, title, height, hips_rest, base, head_yaw: 0.0, head_pitch: 0.0, head_weight: 0.0, gaze: None }
+        Self {
+            vrm,
+            mixer,
+            clips,
+            title,
+            height,
+            hips_rest,
+            base,
+            texture_cap,
+            head_yaw: 0.0,
+            head_pitch: 0.0,
+            head_weight: 0.0,
+            gaze: None,
+        }
     }
 
     #[must_use]
@@ -199,15 +214,47 @@ pub struct Loader {
     pending: Option<(PathBuf, Receiver<anyhow::Result<Character>>)>,
 }
 
+/// Texture size cap for a character drawn `height_px` physical pixels tall: textures
+/// are shown at a fraction of that (and without mipmaps, so larger ones only alias),
+/// so keep about 2.5x her on-screen height, between 512 and 2048 px.
+#[must_use]
+pub fn texture_cap(height_px: f32) -> u32 {
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let want = (height_px * 2.5).max(1.0) as u32;
+    want.next_power_of_two().clamp(512, 2048)
+}
+
+/// Shrink textures larger than `cap` (in place, keeping aspect ratio).
+fn downscale_images(vrm: &mut Vrm, cap: u32) -> (usize, usize) {
+    let (mut before, mut after) = (0usize, 0usize);
+    for img in &mut vrm.model.images {
+        before += img.rgba.len();
+        let (w, h) = (img.width, img.height);
+        if w.max(h) > cap && !img.rgba.is_empty() {
+            let k = f64::from(cap) / f64::from(w.max(h));
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let (nw, nh) = (((f64::from(w) * k).round() as u32).max(1), ((f64::from(h) * k).round() as u32).max(1));
+            if let Some(buf) = image::RgbaImage::from_raw(w, h, std::mem::take(&mut img.rgba)) {
+                img.rgba = image::imageops::resize(&buf, nw, nh, image::imageops::FilterType::Triangle).into_raw();
+                (img.width, img.height) = (nw, nh);
+            }
+        }
+        after += img.rgba.len();
+    }
+    (before, after)
+}
+
 impl Loader {
-    pub fn start(&mut self, path: &Path, anims: std::sync::Arc<Vec<(&'static str, VrmAnimation)>>) {
+    pub fn start(&mut self, path: &Path, anims: std::sync::Arc<Vec<(&'static str, VrmAnimation)>>, cap: u32) {
         let (tx, rx) = channel();
         let p = path.to_path_buf();
         std::thread::spawn(move || {
             let r = (|| {
                 let bytes = std::fs::read(&p)?;
                 let t = std::time::Instant::now();
-                let vrm = Vrm::load(&bytes)?;
+                let mut vrm = Vrm::load(&bytes)?;
+                drop(bytes);
+                let (before, after) = downscale_images(&mut vrm, cap);
                 let title = vrm
                     .meta
                     .as_ref()
@@ -215,12 +262,14 @@ impl Loader {
                     .filter(|n| !n.is_empty())
                     .unwrap_or_else(|| p.file_stem().map_or_else(String::new, |s| s.to_string_lossy().into_owned()));
                 log::info!(
-                    "model {} ({title}), VRM {} parsed in {:.0} ms",
+                    "model {} ({title}), VRM {} loaded in {:.0} ms, textures {} -> {} MB (max {cap} px)",
                     p.display(),
                     if vrm.meta_version == MetaVersion::V0 { "0.x" } else { "1.0" },
-                    t.elapsed().as_secs_f64() * 1e3
+                    t.elapsed().as_secs_f64() * 1e3,
+                    before >> 20,
+                    after >> 20
                 );
-                Ok(Character::new(vrm, &anims, title))
+                Ok(Character::new(vrm, &anims, title, cap))
             })();
             let _ = tx.send(r);
         });
@@ -238,5 +287,16 @@ impl Loader {
         let r = rx.try_recv().ok()?;
         let (path, _) = self.pending.take()?;
         Some((path, r))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn texture_cap_follows_on_screen_size() {
+        assert_eq!(super::texture_cap(380.0), 1024);
+        assert_eq!(super::texture_cap(760.0), 2048); // Medium on a 2x display
+        assert_eq!(super::texture_cap(100.0), 512);
+        assert_eq!(super::texture_cap(5000.0), 2048);
     }
 }

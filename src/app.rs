@@ -109,13 +109,24 @@ impl App {
     pub fn started(&mut self) {
         self.menu = Some(NativeMenu::new(&self.cfg));
         if let Some(path) = self.cfg.model_path.clone() {
-            self.loader.start(&path, self.anims.clone());
+            self.load(&path);
         }
     }
 
     #[must_use]
     pub fn elapsed(&self) -> f32 {
         self.start.elapsed().as_secs_f32()
+    }
+
+    /// Texture cap for the current size setting and display scale.
+    fn texture_cap(&self) -> u32 {
+        let d = self.desk.primary();
+        crate::character::texture_cap(size_units(&self.cfg, &self.desk) * d.scale_factor * d.ui_scale)
+    }
+
+    fn load(&mut self, path: &std::path::Path) {
+        let cap = self.texture_cap();
+        self.loader.start(path, self.anims.clone(), cap);
     }
 
     fn sit_ratio(&self) -> f32 {
@@ -158,10 +169,16 @@ impl App {
                         self.cmds.push(Cmd::LoadModel(p));
                     }
                 }
-                Cmd::LoadModel(path) => self.loader.start(&path, self.anims.clone()),
+                Cmd::LoadModel(path) => self.load(&path),
                 Cmd::ConfigChanged => {
                     if let Some(ch) = &self.ch {
                         self.mate.ppm = size_units(&self.cfg, &self.desk) / ch.height;
+                        // Grown past what the textures were sized for: reload them sharper.
+                        if self.texture_cap() > ch.texture_cap
+                            && let Some(p) = self.cfg.model_path.clone()
+                        {
+                            self.load(&p);
+                        }
                     }
                 }
                 other => {
