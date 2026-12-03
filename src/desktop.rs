@@ -124,13 +124,14 @@ pub fn window_size(s: f32, unit: f32) -> Vec2 {
     Vec2::new((s * 1.8).max(480.0 * unit), s * 1.35 + 130.0 * unit).round()
 }
 
-/// Where the window goes: around the character's feet, or centred on the primary
+/// Where the window goes: around the posed character, or centred on the primary
 /// display while there is no model (for the "choose a model" hint).
 #[must_use]
 pub fn frame_for(mate: &Mate, model_ready: bool, size: Vec2, desk: &Desktop) -> Rect {
     let min = if model_ready {
-        // Around the body: lowered below the edge she sits on, so dangling legs show.
-        Vec2::new(mate.p.x - size.x / 2.0, -(mate.p.y - mate.sit_drop) + size.y * 0.15 - size.y)
+        // Seated animations can put the feet well below the lowered model root.
+        let below_root = size.y * if mate.seated() { 0.30 } else { 0.15 };
+        Vec2::new(mate.p.x - size.x / 2.0, -mate.p.y + mate.sit_drop + below_root - size.y)
     } else {
         desk.primary().rect.center() - size / 2.0
     };
@@ -195,5 +196,27 @@ mod tests {
         assert!(r.max.y > 1040.0 && r.min.y < 1040.0 - 380.0, "feet and head inside: {r:?}");
         let hint = frame_for(&mate, false, size, &desk);
         assert!((hint.center() - Vec2::new(960.0, 540.0)).length() < 1.0);
+    }
+
+    #[test]
+    fn seated_window_fits_dangling_feet() {
+        let desk = Desktop { displays: vec![d(0.0, 0.0, 1920.0, 1080.0, 40.0)] };
+        let mut mate = Mate::default();
+        mate.place = crate::mascot::PlaceType::WindowTop;
+        mate.spot = Some(crate::mascot::Spot::Window(1));
+        for (_, height) in crate::menu::SIZES {
+            let height = height as f32;
+            let size = window_size(height, desk.unit());
+            mate.p = Vec2::new(1000.0, -500.0);
+            mate.sit_drop = height * 0.2;
+            let root_y = -mate.p.y + mate.sit_drop;
+            for clip in ["sit", "picked_sit", "stroked_sit"] {
+                mate.current = clip;
+                let r = frame_for(&mate, true, size, &desk);
+                assert_eq!(r.size(), size);
+                assert!(r.max.y > root_y + height * 0.4, "{clip} at height {height}: {r:?}");
+                assert!(r.min.y < root_y - height, "{clip} at height {height}: {r:?}");
+            }
+        }
     }
 }
