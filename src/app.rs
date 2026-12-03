@@ -239,6 +239,7 @@ impl App {
         // Input.
         let size = size_units(&self.cfg, &self.desk);
         let body = self.body();
+        self.mate.unit = self.desk.unit();
         let mut open_menu = false;
         if let Some(ch) = self.ch.as_mut() {
             let mut cx = Ctx { ch, say: &mut self.says };

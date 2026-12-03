@@ -159,8 +159,13 @@ pub struct Mate {
     pub tilt: f32,
     /// Drag velocity (the ragdoll inherits it).
     pub vel: Vec2,
-    /// Cursor offset from her feet while dragged.
+    /// Cursor offset from her feet while dragged. Starts where she was actually grabbed
+    /// and eases to `grab_goal`, so picking her up never makes her jump.
     pub grab: Vec2,
+    /// Where she hangs from the cursor (by the head or the body).
+    pub grab_goal: Vec2,
+    /// Desktop units per logical pixel (the drag threshold is in logical pixels).
+    pub unit: f32,
     /// Cursor (y down) where the left button went down over her (`clickPoint`).
     pub press: Option<Vec2>,
     pub expr: HashMap<&'static str, f32>,
@@ -226,6 +231,8 @@ impl Default for Mate {
             tilt: 0.0,
             vel: Vec2::ZERO,
             grab: Vec2::ZERO,
+            grab_goal: Vec2::ZERO,
+            unit: 1.0,
             press: None,
             expr: HashMap::new(),
             expr_now: HashMap::new(),
@@ -519,7 +526,9 @@ impl Mate {
         let c = Vec2::new(cursor.x, -cursor.y);
         let by_head = body.head.is_some_and(|h| c.distance(h) < self.head_radius() * 1.4);
         let h = self.model_height * self.ppm;
-        self.grab = Vec2::new(0.0, if by_head { h * 0.9 } else { h * 0.62 });
+        self.grab_goal = Vec2::new(0.0, if by_head { h * 0.9 } else { h * 0.62 });
+        // Start from the point actually grabbed (relative to her feet as drawn).
+        self.grab = c - Vec2::new(self.p.x, self.p.y - self.sit_drop);
         self.set_state(State::Dragged);
         self.arm_ik = false;
         self.look_ik = false;
@@ -793,6 +802,7 @@ impl Mate {
     #[allow(clippy::too_many_arguments)]
     fn drag(&mut self, cx: &mut Ctx<'_>, dt: f32, cfg: &Config, desk: &Desktop, apps: &Apps, c: Option<Vec2>, size: f32) {
         let Some(c) = c else { return };
+        self.grab = self.grab.lerp(self.grab_goal, damp(GRAB_EASE, dt));
         let free = c - self.grab;
         let before = (self.place, self.spot);
         let (mut place, mut spot, mut anchor, mut p) = (PlaceType::None, None, self.anchor, free);
@@ -1083,9 +1093,12 @@ impl Buttons {
     }
 }
 
-/// Movement (desktop units) that turns a press into a drag; Desktop Mate's `IsPointsSame`
-/// allows none at all, which makes clicking with a real mouse unreliable.
-const DRAG_START: f32 = 4.0;
+/// Movement (logical pixels) that turns a press into a drag; Desktop Mate's `IsPointsSame`
+/// allows none at all, which makes clicking with a real mouse unreliable. Slightly above
+/// Windows' default drag threshold (4 px), so a click with a shaky hand stays a click.
+const DRAG_START: f32 = 8.0;
+/// Per-frame (at 60 fps) easing of the grab point to where she hangs from the cursor.
+const GRAB_EASE: f32 = 0.15;
 
 /// What the left/right buttons do this frame (the middle button is `ragdoll::input`), the
 /// part every Desktop Mate state shares: press on her records the click point, moving
@@ -1118,7 +1131,7 @@ pub fn mouse_input(
     }
     if let Some(at) = mate.press
         && can_drag
-        && c.distance(at) > DRAG_START
+        && c.distance(at) > DRAG_START * mate.unit
     {
         apps.changed = None; // Desktop Mate would hop straight back to it
         mate.start_drag(cx, c, body);

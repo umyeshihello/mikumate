@@ -158,7 +158,7 @@ impl Script {
             8 => {
                 let a = apps.get(1).map_or(d0, |w| w.rect);
                 // Above window A, out of snapping range: let go and she falls onto it.
-                *cursor = Some(Vec2::new(a.center().x, a.min.y - mate.grab.y - size * 0.6));
+                *cursor = Some(Vec2::new(a.center().x, a.min.y - mate.grab_goal.y - size * 0.6));
                 1.5
             }
             9 => {
@@ -250,7 +250,7 @@ impl Script {
                     .max_by(|a, b| a.1.rect.max.x.total_cmp(&b.1.rect.max.x))
                     .map_or((0, d0), |(i, d)| (i, d.rect));
                 log::info!("edge: rightmost display {} outer {}", i + 1, desk.outer_edge(i, false));
-                *cursor = Some(Vec2::new(d.max.x - 2.0, d.center().y - mate.grab.y + size * 0.5));
+                *cursor = Some(Vec2::new(d.max.x - 2.0, d.center().y - mate.grab_goal.y + size * 0.5));
                 1.0
             }
             18 => {
@@ -283,7 +283,7 @@ impl Script {
                 let b = apps.get(2).map_or(d0, |w| w.rect);
                 let at = down(mate.p + Vec2::new(0.0, size * 0.55));
                 mate.start_drag(&mut cx, at, &body);
-                *cursor = Some(Vec2::new(b.center().x, b.min.y - mate.grab.y));
+                *cursor = Some(Vec2::new(b.center().x, b.min.y - mate.grab_goal.y));
                 1.0
             }
             21 => {
