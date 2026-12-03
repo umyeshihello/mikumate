@@ -11,13 +11,14 @@ pub struct Config {
     pub size: u32,
     pub muted: bool,
     pub bubbles: bool,
-    pub walk: bool,
+    /// Sit on other apps' windows and hop between them (otherwise only taskbars and screen edges).
+    pub windows: bool,
     pub voice_dir: Option<PathBuf>,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { model_path: None, size: 380, muted: false, bubbles: true, walk: true, voice_dir: None }
+        Self { model_path: None, size: 380, muted: false, bubbles: true, windows: true, voice_dir: None }
     }
 }
 
@@ -102,7 +103,7 @@ mod tests {
         let cfg: Config = serde_json::from_str(json).unwrap();
         assert_eq!(cfg.model_path.as_deref(), Some(Path::new("/m/miku.vrm")));
         assert_eq!(cfg.size, 520);
-        assert!(cfg.muted && !cfg.bubbles && cfg.walk);
+        assert!(cfg.muted && !cfg.bubbles && cfg.windows, "the old \"walk\" key is ignored");
         assert_eq!(serde_json::from_str::<Config>("{}").unwrap(), Config::default());
     }
 }

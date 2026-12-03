@@ -226,7 +226,7 @@ impl Ragdoll {
         let links = build_links(&x, ppm);
 
         // Keep the momentum she had (thrown/falling), plus a nudge so she crumples.
-        let v = if matches!(mate.state, State::Held | State::Fall) { mate.vel.extend(0.0) } else { Vec3::ZERO };
+        let v = if mate.state == State::Dragged { mate.vel.extend(0.0) } else { Vec3::ZERO };
         let h = 1.0 / RATE;
         let mut prev = x;
         for (i, p) in prev.iter_mut().enumerate() {
@@ -390,7 +390,7 @@ pub fn input(
     if rag.active && (rag.generation != generation || (rag.ppm - mate.ppm).abs() > 1e-3) {
         // New model or new size: the captured skeleton no longer applies.
         *rag = Ragdoll::default();
-        mate.state = State::Fall;
+        mate.stand(cx);
         return;
     }
     if buttons.just_pressed(Button::Middle) && hit.over_char {
@@ -424,16 +424,18 @@ pub fn enter(cx: &mut Ctx<'_>, generation: u32, rag: &mut Ragdoll, mate: &mut Ma
     }
     mate.state = State::Ragdoll;
     mate.state_time = 0.0;
-    mate.once_left = None;
-    mate.dance_left = None;
     mate.press = None;
+    mate.hop = None;
+    mate.arm_ik = false;
+    mate.look_ik = false;
     mate.play(cx, "idle", false, 0.2);
     mate.expr = [("surprised", 1.0)].into_iter().collect();
     Mate::say(cx, "ragdoll");
     true
 }
 
-/// Get back up: blend to the animation, and fall or stand up from where the hips are.
+/// Get back up: blend to the animation and stand where the hips are (on the taskbar if
+/// she lies on it).
 pub fn release(rag: &mut Ragdoll, mate: &mut Mate, desk: &Desktop, cx: &mut Ctx<'_>) {
     rag.active = false;
     rag.grabbed = None;
@@ -443,17 +445,13 @@ pub fn release(rag: &mut Ragdoll, mate: &mut Mate, desk: &Desktop, cx: &mut Ctx<
     mate.tilt = 0.0;
     mate.facing = 0.0;
     mate.facing_goal = 0.0;
-    let gi = desk.ground_display(mate.p.x, -mate.p.y);
-    let ground = desk.ground(gi);
-    if mate.p.y > ground + 0.15 * mate.ppm {
-        mate.state = State::Fall;
-        mate.state_time = 0.0;
-    } else {
+    let ground = desk.ground(desk.ground_display(mate.p.x, -mate.p.y));
+    if mate.p.y < ground + 0.15 * mate.ppm {
         mate.p.y = ground;
-        mate.stand_up(cx);
-        mate.expr = [("happy", 0.6)].into_iter().collect();
-        Mate::say(cx, "getup");
     }
+    mate.stand(cx);
+    mate.expr = [("happy", 0.6)].into_iter().collect();
+    Mate::say(cx, "getup");
 }
 
 /// Run the simulation and keep the window around her.

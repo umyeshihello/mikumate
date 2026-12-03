@@ -14,20 +14,27 @@ First launch asks for a .vrm file (VRM 0.x and VRM 1.0 both work). Or drop one i
 
 Controls
 - Hover her: the window becomes clickable only over her body, the rest of the screen stays click-through.
-- Click: reaction (wave / happy / bashful / bow). Click 5 times fast: backflip.
-- Drag: pick her up. Release: she falls back to the taskbar. Works across monitors: drop her on any display
-  and she stands on that display's taskbar/Dock; she also wanders to a monitor right next to hers on her own.
-- Throw her: she bounces off the outer edges of your screens (walls and ceiling), not off into nowhere.
+- She jumps in onto your taskbar/Dock and sits on its edge. She stays wherever you put her.
+- Drag her by the head or by the body. While you drag, she snaps onto things under her feet:
+  - the top edge of a window or a taskbar: let go and she sits there, legs dangling. When the
+    window moves she rides along; maximize or close it and she moves to the taskbar;
+  - the outer left/right edge of your screens: let go and she hides behind it. Move the cursor to
+    that edge and she peeks out and waves; move it away and she ducks back;
+  - anywhere else: she just stands there.
+- Sitting on a window: click another window with the cursor over it and she hops across to it.
+- Click her: a reaction (wave / happy / bashful / bow; while sitting, a smile).
+- Pat her head: stroke the cursor back and forth over it. Every 10 strokes, a heart.
+- After a click or pats, hover over one of her hands and she reaches for the cursor (for 10 s).
 - Middle-click: ragdoll mode. She goes limp and flops onto the taskbar. Drag any part of her around
   (she dangles from where you grabbed), throw her into the screen edges, across monitors. Middle-click
-  her again and she gets back up.
-- Double-click: dance.
-- Right-click her or the tray/menu bar icon: menu (dance, sit, bow, size, walk on/off, bubbles, load model, voices, quit).
-- She idles, walks along the taskbar, sits on the taskbar edge, dances, follows your cursor with eyes and head, blinks.
+  her again and she gets back up where she lies.
+- Right-click her or the tray/menu bar icon: menu (wave, dance, sit, bow, backflip, size,
+  sit on windows on/off, bubbles, load model, voices, quit).
+- She follows your cursor with eyes and head while it is on her monitor, and blinks.
 
 Voice lines (optional)
 Right-click > Open voice folder, then drop audio files named by category:
-  greet_*.ogg  click_*.ogg  drag_*.ogg  drop_*.ogg  idle_*.ogg  dance_*.ogg  sit_*.ogg  ragdoll_*.ogg  getup_*.ogg
+  greet_*  click_*  drag_*  hair_*  drop_*  sit_*  pat_*  hop_*  peek_*  dance_*  bye_*  ragdoll_*  getup_*
 (ogg/mp3/wav/m4a). Her mouth lip-syncs to the audio. Then Right-click > Reload voices.
 
 Something went wrong? Send mikumate.log (this run), mikumate.prev.log (the run before) and crash.log

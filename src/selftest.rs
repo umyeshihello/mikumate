@@ -1,7 +1,12 @@
+//! Scripted self-test (`MIKU_TEST=<dir>`): drives the Desktop Mate behaviours with a fake
+//! cursor, buttons and app windows, logs what happened and saves a screenshot per step.
+
 use crate::app::App;
-use crate::mascot::{Button, Ctx, Mate, State, size_units};
+use crate::geom::Rect;
+use crate::mascot::{Body, Button, Cmd, Ctx, Hide, PlaceType, Spot, State, size_units};
 use glam::Vec2;
 use std::path::PathBuf;
+use vrm::HumanBone;
 
 pub struct Script {
     pub dir: PathBuf,
@@ -9,6 +14,16 @@ pub struct Script {
     wait: f32,
     hit_body: bool,
     tries: u32,
+}
+
+/// Fake app windows on the primary display: A (left, behind) and B (right, in front).
+fn fake_windows(d: Rect, shift: Vec2) -> [(u64, Rect); 2] {
+    let at = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        Rect::new(d.min.x + d.width() * x0, d.min.y + d.height() * y0, d.min.x + d.width() * x1, d.min.y + d.height() * y1)
+    };
+    let a = at(0.08, 0.45, 0.45, 0.85);
+    let a = Rect::from_corners(a.min + shift, a.max + shift);
+    [(2, at(0.55, 0.35, 0.92, 0.75)), (1, a)]
 }
 
 impl Script {
@@ -33,13 +48,11 @@ impl Script {
         let size = size_units(&app.cfg, &app.desk);
         let desk = app.desk.clone();
         let d0 = desk.primary().rect;
-        let gy = -desk.ground(0); // ground of the primary display, y down
         let frame = app.frame;
         if script.step == 0 {
-            app.cfg.walk = false;
             if app.ch.is_some() {
                 script.step = 1;
-                script.wait = 3.0;
+                script.wait = 0.35;
             } else if !app.loader.busy() && elapsed > 3.0 {
                 script.snap(app, "00-nomodel");
                 script.step = 100;
@@ -58,231 +71,326 @@ impl Script {
             app.exit = Some(1);
             return;
         };
+        let ppm = app.mate.ppm;
+        let at = |b| ch.bone_world(b).map(|v| Vec2::new(v.x, v.y) * ppm);
+        let body = Body { head: at(HumanBone::Head), hands: [at(HumanBone::RightHand), at(HumanBone::LeftHand)] };
+        // Desktop (y down) position of a body point.
+        let down = |v: Vec2| Vec2::new(v.x, -v.y);
         let mate = &mut app.mate;
+        let apps = &mut app.apps;
         let rag = &mut app.rag;
         let cursor = &mut app.cursor;
         let hit = &app.hit;
         let buttons = &mut app.buttons;
         let mut shot: Option<&str> = None;
         let mut cx = Ctx { ch, say: &mut app.says };
+        // Her body's middle (lowered below the edge while sitting), y down.
+        let centre = down(mate.p + Vec2::new(0.0, size * 0.5 - mate.sit_drop));
+        // Slow (software) renderers run the behaviour on capped frame time, so steps that
+        // depend on her reaching a state wait for it (up to ~20 s) rather than a fixed time.
+        let waiting = |ready: bool, tries: &mut u32| {
+            if ready || *tries >= 40 {
+                *tries = 0;
+                false
+            } else {
+                *tries += 1;
+                true
+            }
+        };
         let next = match script.step {
             1 => {
-                shot = Some("01-greet-wave");
-                mate.go_idle(&mut cx);
-                *cursor = Some(Vec2::new(mate.p.x - 300.0, gy - size * 1.1));
-                2.0
+                shot = Some("01-jumping-in");
+                *cursor = Some(centre + Vec2::new(-size, -size * 0.2));
+                0.5
+            }
+            2 if mate.state == State::Appearance => {
+                script.wait = 0.5; // frame time is capped at 50 ms: slow renderers take longer
+                return;
             }
             2 => {
-                shot = Some("02-idle-look-left");
-                *cursor = Some(Vec2::new(mate.p.x, gy - size * 0.6));
-                // Readback is asynchronous (a couple of frames; seconds on a software renderer).
+                shot = Some("02-sitting-on-taskbar");
+                log::info!(
+                    "after appearance: state {:?} place {:?} spot {:?} p {:.0} {:.0}",
+                    mate.state,
+                    mate.place,
+                    mate.spot,
+                    mate.p.x,
+                    mate.p.y
+                );
+                *cursor = Some(centre);
                 2.0
             }
             3 => {
                 script.hit_body = hit.over_char;
-                // Inside the window but off the character.
-                *cursor = Some(frame.min + Vec2::splat(4.0));
+                *cursor = Some(frame.min + Vec2::splat(4.0)); // inside the window, off her
                 2.0
             }
             4 => {
                 log::info!("hit over body: {}  hit empty space: {}", script.hit_body, hit.over_char);
-                mate.play(&mut cx, "wave", true, 0.35);
-                mate.state = State::Emote;
-                2.2
+                *cursor = Some(centre);
+                2.0
             }
+            // A click: press and release in place over her.
             5 => {
-                shot = Some("02b-wave");
-                mate.walk_target = d0.min.x + d0.width() * 0.35;
-                mate.state = State::Walk;
-                mate.play(&mut cx, "walk", false, 0.25);
-                1.5
+                buttons.press(Button::Left);
+                0.05
+            }
+            6 if script.tries == 0 => {
+                log::info!("click: pressed on her: {}", mate.press.is_some());
+                buttons.release(Button::Left);
+                script.tries = 1;
+                script.wait = 0.6;
+                return;
             }
             6 => {
-                shot = Some("03-walk");
-                mate.go_idle(&mut cx);
-                0.5
+                script.tries = 0;
+                shot = Some("03-picked-while-sitting");
+                log::info!("click while sitting: state {:?}", mate.state);
+                4.0
             }
+            // Windows: drag her over window A's top edge, drop, ride it, hop to B.
             7 => {
-                mate.sit_down(&mut cx);
-                6.0
+                apps.set(fake_windows(d0, Vec2::ZERO).to_vec(), Some(1), &desk);
+                *cursor = Some(centre);
+                mate.start_drag(&mut cx, centre, &body);
+                0.1
             }
             8 => {
-                shot = Some("04-sitting");
-                mate.stand_up(&mut cx);
-                2.5
-            }
-            9 => {
-                shot = Some("04b-stood-up");
-                mate.state = State::Held;
-                mate.grab = Vec2::new(0.0, size * 0.8);
-                mate.play(&mut cx, "bashful", false, 0.2);
-                mate.expr = [("surprised", 0.8)].into_iter().collect();
-                Mate::say(&mut cx, "drag");
-                *cursor = Some(d0.min + d0.size() * Vec2::new(0.5, 0.3));
-                1.0
-            }
-            10 => {
-                shot = Some("05-held");
-                mate.drop_now();
-                mate.vel = Vec2::ZERO;
+                let a = apps.get(1).map_or(d0, |w| w.rect);
+                *cursor = Some(Vec2::new(a.center().x, a.min.y - mate.grab.y));
                 1.5
             }
+            9 => {
+                shot = Some("04-dragged-over-window");
+                log::info!("drag preview: place {:?} spot {:?}", mate.place, mate.spot);
+                mate.drop_now(&mut cx);
+                *cursor = Some(d0.center());
+                3.5
+            }
+            10 => {
+                shot = Some("05-sitting-on-window");
+                log::info!("dropped: state {:?} spot {:?} p {:.0} {:.0}", mate.state, mate.spot, mate.p.x, mate.p.y);
+                apps.set(fake_windows(d0, Vec2::new(120.0, -80.0)).to_vec(), Some(1), &desk);
+                1.0
+            }
             11 => {
-                shot = Some("06-landed");
-                mate.emote(&mut cx, "samba", Some("dance"), [("happy", 0.8)].into_iter().collect());
-                3.0
+                shot = Some("06-rode-window");
+                let a = apps.get(1).map_or(d0, |w| w.rect);
+                log::info!("window moved: feet {:.0} {:.0}, window top-left {:.0} {:.0}", mate.p.x, -mate.p.y, a.min.x, a.min.y);
+                // Activate B with the cursor over it.
+                let b = apps.get(2).map_or(d0, |w| w.rect);
+                *cursor = Some(Vec2::new(b.min.x + b.width() * 0.3, b.min.y + 40.0));
+                apps.set(fake_windows(d0, Vec2::new(120.0, -80.0)).to_vec(), Some(2), &desk);
+                0.5
             }
             12 => {
-                shot = Some("07-dance");
-                log::info!("final state {:?} pos {:.0} {:.0}", mate.state, mate.p.x, mate.p.y);
-                if desk.displays.len() < 2 {
-                    script.step = 16; // skip the multi-display steps
+                shot = Some("07-hopping");
+                2.5
+            }
+            13 if waiting(mate.state != State::JumpWindow, &mut script.tries) => {
+                script.wait = 0.5;
+                return;
+            }
+            13 => {
+                shot = Some("08-hopped");
+                log::info!("hop: state {:?} spot {:?}", mate.state, mate.spot);
+                script.tries = 0;
+                0.5
+            }
+            // Head pats: ten crossings of the head.
+            14 => {
+                let Some(h) = body.head else { return };
+                if script.tries < 10 {
+                    let off = if script.tries.is_multiple_of(2) { Vec2::ZERO } else { Vec2::new(size * 0.4, 0.0) };
+                    *cursor = Some(down(h + Vec2::new(0.0, mate.model_height * ppm * 0.04)) + off);
+                    script.tries += 1;
+                    script.wait = 0.15;
+                    return;
+                }
+                shot = Some("09-patted");
+                log::info!(
+                    "pats: count {} state {:?} hearts {} arm_ik_time {:.1}",
+                    mate.pats,
+                    mate.state,
+                    mate.hearts.len(),
+                    mate.arm_ik_time
+                );
+                3.0
+            }
+            15 if waiting(mate.state == State::Sit, &mut script.tries) => {
+                script.wait = 0.5;
+                return;
+            }
+            15 => {
+                // The hand reaches for the cursor hovering over it.
+                if let Some(hand) = body.hands[0] {
+                    *cursor = Some(down(hand));
+                }
+                mate.arm_ik_time = 10.0;
+                2.0
+            }
+            16 => {
+                shot = Some("10-reaching");
+                log::info!("reach: state {:?} weights {:.2} {:.2}", mate.state, mate.reach[0], mate.reach[1]);
+                *cursor = Some(centre);
+                mate.start_drag(&mut cx, centre, &body);
+                0.1
+            }
+            // Edge: drag her to the outer right edge of the rightmost display, drop, hide, peek.
+            17 => {
+                let (i, d) = desk
+                    .displays
+                    .iter()
+                    .enumerate()
+                    .max_by(|a, b| a.1.rect.max.x.total_cmp(&b.1.rect.max.x))
+                    .map_or((0, d0), |(i, d)| (i, d.rect));
+                log::info!("edge: rightmost display {} outer {}", i + 1, desk.outer_edge(i, false));
+                *cursor = Some(Vec2::new(d.max.x - 2.0, d.center().y - mate.grab.y + size * 0.5));
+                1.0
+            }
+            18 => {
+                log::info!("edge preview: place {:?}", mate.place);
+                mate.drop_now(&mut cx);
+                *cursor = Some(d0.center());
+                4.5
+            }
+            19 if waiting(mate.hide == Hide::Hidden, &mut script.tries) => {
+                script.wait = 0.5;
+                return;
+            }
+            19 => {
+                shot = Some("11-hidden-at-edge");
+                log::info!("side hide: state {:?} phase {:?} feet x {:.0}", mate.state, mate.hide, mate.p.x);
+                if let Some(Spot::Edge(i)) = mate.spot {
+                    let d = desk.displays[i].rect;
+                    *cursor = Some(Vec2::new(d.max.x - 3.0, d.center().y));
                 }
                 1.5
             }
-            // Multi-display: drag her onto the second display, drop, then let her walk back.
-            13 => {
-                let d1 = desk.displays[1].rect;
-                mate.state = State::Held;
-                mate.grab = Vec2::new(0.0, size * 0.8);
-                mate.play(&mut cx, "bashful", false, 0.2);
-                *cursor = Some(d1.min + d1.size() * Vec2::new(0.5, 0.4));
-                2.0
+            20 if waiting(mate.hide == Hide::Showing && mate.state_time > 0.0, &mut script.tries) => {
+                script.wait = 0.5;
+                return;
             }
-            14 => {
-                shot = Some("08-held-on-display-2");
-                mate.drop_now();
-                mate.vel = Vec2::ZERO;
-                3.0
-            }
-            15 => {
-                shot = Some("09-landed-on-display-2");
-                let on = desk.ground_display(mate.p.x, -mate.p.y);
-                log::info!(
-                    "after drop: display {} pos {:.0} {:.0} ground {:.0} window {:?}",
-                    on + 1,
-                    mate.p.x,
-                    mate.p.y,
-                    desk.ground(on),
-                    frame
-                );
-                mate.go_idle(&mut cx);
-                mate.walk_target = d0.min.x + d0.width() * 0.6;
-                mate.state = State::Walk;
-                mate.play(&mut cx, "walk", false, 0.25);
-                12.0
-            }
-            16 => {
-                shot = Some("10-walked-back");
-                let on = desk.ground_display(mate.p.x, -mate.p.y);
-                log::info!("after walk: display {} state {:?} pos {:.0} {:.0}", on + 1, mate.state, mate.p.x, mate.p.y);
+            20 => {
+                shot = Some("12-peeking");
+                log::info!("side hide: phase {:?} feet x {:.0} (peek {})", mate.hide, mate.p.x, mate.hide == Hide::Showing);
+                // Onto window B again, then maximize it.
+                let b = apps.get(2).map_or(d0, |w| w.rect);
+                let at = down(mate.p + Vec2::new(0.0, size * 0.55));
+                mate.start_drag(&mut cx, at, &body);
+                *cursor = Some(Vec2::new(b.center().x, b.min.y - mate.grab.y));
                 1.0
             }
-            // Ragdoll: middle-click, collapse, dangle by a joint, fling into the wall, get up.
-            17 => {
-                mate.go_idle(&mut cx);
-                *cursor = Some(Vec2::new(mate.p.x, -mate.p.y - size * 0.55));
+            21 => {
+                mate.drop_now(&mut cx);
+                log::info!("on B: state {:?} spot {:?}", mate.state, mate.spot);
+                let work = desk.primary().work;
+                apps.set(vec![(2, work)], Some(2), &desk);
+                1.5
+            }
+            22 => {
+                shot = Some("13-maximized-moved-to-taskbar");
+                log::info!("maximized: spot {:?} place {:?} p {:.0} {:.0}", mate.spot, mate.place, mate.p.x, mate.p.y);
+                apps.set(Vec::new(), None, &desk);
+                if desk.displays.len() < 2 {
+                    script.step = 24;
+                }
+                0.5
+            }
+            // Multi-display: drag her onto display 2 and let go in mid-air: she stands there.
+            23 => {
+                let d1 = desk.displays[1].rect;
+                mate.start_drag(&mut cx, centre, &body);
+                *cursor = Some(d1.min + d1.size() * Vec2::new(0.5, 0.4));
+                1.5
+            }
+            24 => {
+                mate.drop_now(&mut cx);
+                shot = Some("14-standing-on-display-2");
+                log::info!(
+                    "display 2: state {:?} place {:?} at display {:?}",
+                    mate.state,
+                    mate.place,
+                    desk.at(down(mate.p)).map(|i| i + 1)
+                );
+                1.0
+            }
+            // Ragdoll: middle-click, collapse, dangle by a joint, fling, get up.
+            25 => {
+                mate.stand(&mut cx);
+                *cursor = Some(centre);
                 2.5
             }
-            18 => {
+            26 => {
                 log::info!("ragdoll: over body before middle-click: {}", hit.over_char);
                 buttons.press(Button::Middle);
                 2.5
             }
-            19 => {
+            27 => {
                 buttons.release(Button::Middle);
-                shot = Some("11-ragdoll-collapsed");
+                shot = Some("15-ragdoll-collapsed");
                 0.5
             }
-            20 => {
+            28 => {
                 let b = rag.bbox();
                 log::info!(
-                    "ragdoll: active {} state {:?} hips {:.0} body {:.0}..{:.0} x {:.0}..{:.0} ground {:.0}",
+                    "ragdoll: active {} state {:?} hips {:.0} body {:.0}..{:.0}",
                     rag.active,
                     mate.state,
                     rag.hips().y,
                     b.min.y,
-                    b.max.y,
-                    b.min.x,
-                    b.max.x,
-                    desk.ground(0)
+                    b.max.y
                 );
-                // Grab near the top of the body and lift.
                 rag.grab_at(Vec2::new(b.center().x, b.max.y));
-                let lift = Vec2::new(b.center().x - 150.0, -(b.max.y + size * 0.9));
-                *cursor = Some(lift);
+                *cursor = Some(Vec2::new(b.center().x - 150.0, -(b.max.y + size * 0.9)));
                 2.0
             }
-            21 => {
-                shot = Some("12-ragdoll-dangling");
-                let b = rag.bbox();
-                log::info!("ragdoll: dangling body {:.0}..{:.0}", b.min.y, b.max.y);
-                // Fling right, hard.
+            29 => {
+                shot = Some("16-ragdoll-dangling");
                 *cursor = cursor.map(|c| c + Vec2::new(size * 1.6, -size * 0.3));
                 0.05
             }
-            22 => {
+            30 => {
                 rag.grabbed = None;
                 3.0
             }
-            23 => {
-                shot = Some("13-ragdoll-after-throw");
-                let b = rag.bbox();
-                let right = desk.displays.iter().map(|d| d.work.max.x).fold(f32::MIN, f32::max);
-                log::info!(
-                    "ragdoll: after throw body x {:.0}..{:.0} y {:.0}..{:.0} (desktop right edge {:.0})",
-                    b.min.x,
-                    b.max.x,
-                    b.min.y,
-                    b.max.y,
-                    right
-                );
+            31 => {
                 let h = rag.hips();
-                *cursor = Some(Vec2::new(h.x, -h.y));
-                2.5
-            }
-            24 => {
-                // She may still be sliding: re-aim (hips, then the body's centre, since a
-                // body lying edge-on can be thin at the hips) until the hit readback agrees.
-                if !hit.over_char && script.tries < 6 {
+                if !hit.over_char && script.tries < 16 {
                     script.tries += 1;
-                    let h = if script.tries % 2 == 1 { rag.bbox().center() } else { rag.hips() };
-                    *cursor = Some(Vec2::new(h.x, -h.y));
+                    let p = if script.tries % 2 == 1 { rag.bbox().center() } else { h };
+                    *cursor = Some(Vec2::new(p.x, -p.y));
                     script.wait = 1.0;
                     return;
                 }
-                log::info!("ragdoll: over body before second middle-click: {} (re-aimed {}x)", hit.over_char, script.tries);
+                log::info!("ragdoll: over body before second middle-click: {}", hit.over_char);
                 buttons.press(Button::Middle);
                 0.3
             }
-            25 => {
+            32 => {
                 buttons.release(Button::Middle);
-                shot = Some("14-getting-up");
-                3.5
+                2.0
             }
-            26 => {
-                shot = Some("15-up-again");
-                log::info!("ragdoll: after getting up: active {} state {:?} pos {:.0} {:.0}", rag.active, mate.state, mate.p.x, mate.p.y);
-                1.0
+            33 => {
+                shot = Some("17-up-again");
+                log::info!("ragdoll: after getting up: active {} state {:?} place {:?}", rag.active, mate.state, mate.place);
+                app.cmds.push(Cmd::Quit);
+                0.45
             }
-            // Walls without ragdoll: a hard throw to the left bounces off the desktop's edge.
-            27 => {
-                mate.go_idle(&mut cx);
-                mate.state = State::Fall;
-                mate.vel = Vec2::new(-30.0 * mate.ppm, 4.0 * mate.ppm);
-                1.5
-            }
-            28 => {
-                shot = Some("16-thrown-at-left-wall");
-                let left = desk.displays.iter().map(|d| d.work.min.x).fold(f32::MAX, f32::min);
-                log::info!("wall: after throw state {:?} x {:.0} (left edge {:.0}) vel {:.0}", mate.state, mate.p.x, left, mate.vel.x);
-                1.0
+            34 => {
+                shot = Some("18-jumping-out");
+                log::info!("exit: state {:?}", mate.state);
+                5.0 // `tick` exits once the jump is done
             }
             _ => {
-                app.exit = Some(0);
+                log::error!("exit jump did not quit");
+                app.exit = Some(1);
                 return;
             }
         };
+        if mate.place == PlaceType::None && mate.state == State::Sit {
+            log::warn!("sitting without a place");
+        }
         if let Some(name) = shot {
             app.shot = Some(script.dir.join(format!("{name}.png")));
         }

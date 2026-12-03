@@ -189,6 +189,28 @@ pub fn bubble(text: &str, scale: f32) -> Option<Image> {
     })
 }
 
+/// A heart that floats up from her head when she is patted (Desktop Mate's `heartEff`).
+#[must_use]
+pub fn heart(scale: f32) -> Option<Image> {
+    let s = scale;
+    let (w, h) = (34.0 * s, 32.0 * s);
+    let mut pm = Pixmap::new(w.ceil() as u32, h.ceil() as u32)?;
+    // Two lobes and a point, as cubic curves, inset for the outline.
+    let (cx, top, bottom, m) = (w / 2.0, 9.0 * s, h - 3.0 * s, 3.0 * s);
+    let mut pb = PathBuilder::new();
+    pb.move_to(cx, bottom);
+    pb.cubic_to(cx - 6.0 * s, bottom - 6.0 * s, m, h * 0.55, m, top + 1.0 * s);
+    pb.cubic_to(m, m - 1.0 * s, cx - 2.0 * s, m - 2.0 * s, cx, top);
+    pb.cubic_to(cx + 2.0 * s, m - 2.0 * s, w - m, m - 1.0 * s, w - m, top + 1.0 * s);
+    pb.cubic_to(w - m, h * 0.55, cx + 6.0 * s, bottom - 6.0 * s, cx, bottom);
+    pb.close();
+    let path = pb.finish()?;
+    pm.fill_path(&path, &paint([0xff, 0x5c, 0x9a], 1.0), FillRule::Winding, Transform::identity(), None);
+    pm.stroke_path(&path, &paint([255, 255, 255], 1.0), &Stroke { width: 2.0 * s, ..Stroke::default() }, Transform::identity(), None);
+    let (lw, lh) = (pm.width() as f32 / s, pm.height() as f32 / s);
+    Some(Image { width: pm.width(), height: pm.height(), rgba: pm.take(), scale, anchor: (lw / 2.0, lh / 2.0), body: (0.0, 0.0, lw, lh) })
+}
+
 pub const HINT: &str =
     "No VRM model loaded yet.\nClick here to choose a Miku .vrm file\n(or put one in the \"models\" folder next to the app)";
 

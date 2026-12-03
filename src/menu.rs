@@ -13,7 +13,7 @@ pub enum Action {
     Sit,
     Bow,
     Flip,
-    ToggleWalk,
+    ToggleWindows,
     ToggleBubbles,
     ToggleMute,
     Size(u32),
@@ -28,8 +28,7 @@ pub const SIZES: [(&str, u32); 4] = [("Small", 260), ("Medium", 380), ("Large", 
 
 /// Apply a menu action. Shared by every platform so behaviour is identical.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
-/// Returns `false` for Quit.
-pub fn apply(action: Action, cfg: &mut Config, voices: &mut Voices, cmds: &mut Vec<Cmd>) -> bool {
+pub fn apply(action: Action, cfg: &mut Config, voices: &mut Voices, cmds: &mut Vec<Cmd>) {
     match action {
         Action::Wave => {
             cmds.push(Cmd::Wave);
@@ -46,7 +45,7 @@ pub fn apply(action: Action, cfg: &mut Config, voices: &mut Voices, cmds: &mut V
         Action::Flip => {
             cmds.push(Cmd::Flip);
         }
-        Action::ToggleWalk => cfg.walk = !cfg.walk,
+        Action::ToggleWindows => cfg.windows = !cfg.windows,
         Action::ToggleBubbles => cfg.bubbles = !cfg.bubbles,
         Action::ToggleMute => cfg.muted = !cfg.muted,
         Action::Size(s) => cfg.size = s,
@@ -55,13 +54,12 @@ pub fn apply(action: Action, cfg: &mut Config, voices: &mut Voices, cmds: &mut V
         }
         Action::OpenVoices => open_folder(&cfg.voice_dir()),
         Action::ReloadVoices => voices.0 = crate::voice::list(cfg),
-        Action::Quit => return false,
+        Action::Quit => cmds.push(Cmd::Quit),
     }
-    if matches!(action, Action::ToggleWalk | Action::ToggleBubbles | Action::ToggleMute | Action::Size(_)) {
+    if matches!(action, Action::ToggleWindows | Action::ToggleBubbles | Action::ToggleMute | Action::Size(_)) {
         cfg.save();
         cmds.push(Cmd::ConfigChanged);
     }
-    true
 }
 
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
@@ -94,7 +92,7 @@ mod native {
     pub struct NativeMenu {
         menu: Menu,
         actions: HashMap<MenuId, Action>,
-        walk: CheckMenuItem,
+        windows: CheckMenuItem,
         bubbles: CheckMenuItem,
         mute: CheckMenuItem,
         sizes: Vec<(u32, CheckMenuItem)>,
@@ -127,7 +125,7 @@ mod native {
                 actions.insert(c.id().clone(), a);
                 c
             };
-            let walk = check("Walk around", cfg.walk, Action::ToggleWalk, &mut actions);
+            let windows = check("Sit on windows", cfg.windows, Action::ToggleWindows, &mut actions);
             let bubbles = check("Speech bubbles", cfg.bubbles, Action::ToggleBubbles, &mut actions);
             let mute = check("Mute voice", cfg.muted, Action::ToggleMute, &mut actions);
             let size_menu = Submenu::new("Size", true);
@@ -141,7 +139,7 @@ mod native {
                 let _ = menu.append(i);
             }
             let sep = || PredefinedMenuItem::separator();
-            let _ = menu.append_items(&[&sep(), &walk, &bubbles, &mute, &size_menu, &sep(), &load, &voices, &reload, &sep(), &quit]);
+            let _ = menu.append_items(&[&sep(), &windows, &bubbles, &mute, &size_menu, &sep(), &load, &voices, &reload, &sep(), &quit]);
 
             let tray = image::load_from_memory(ICON_PNG).ok().and_then(|img| {
                 let side = if cfg!(target_os = "macos") { 36 } else { 32 };
@@ -150,7 +148,7 @@ mod native {
                 let icon = tray_icon::Icon::from_rgba(img.into_raw(), w, h).ok()?;
                 tray_icon::TrayIconBuilder::new().with_tooltip("MikuMate").with_icon(icon).with_menu(Box::new(menu.clone())).build().ok()
             });
-            Self { menu, actions, walk, bubbles, mute, sizes, _tray: tray }
+            Self { menu, actions, windows, bubbles, mute, sizes, _tray: tray }
         }
 
         /// Show the context menu at the cursor over our window.
@@ -178,7 +176,7 @@ mod native {
                     out.push(a);
                 }
             }
-            self.walk.set_checked(cfg.walk);
+            self.windows.set_checked(cfg.windows);
             self.bubbles.set_checked(cfg.bubbles);
             self.mute.set_checked(cfg.muted);
             for (s, c) in &self.sizes {

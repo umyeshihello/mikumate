@@ -99,14 +99,6 @@ impl Character {
         true
     }
 
-    /// Play the current clip backwards from where it is at `speed` (standing up = the
-    /// sit clip reversed, as the Electron build did with a negative `timeScale`).
-    pub fn reverse_current(&mut self, speed: f32) {
-        if let Some(a) = self.mixer.current_mut() {
-            a.speed = -speed;
-        }
-    }
-
     #[must_use]
     pub fn root(&self) -> NodeId {
         self.vrm.root()
@@ -181,11 +173,72 @@ impl Character {
         scene.nodes[head].rotation = (parent_root.inverse() * q_root * parent_root * local).normalize();
     }
 
+    /// Raw upper arm, lower arm and hand of one side, for [`reach`].
+    #[must_use]
+    pub fn arm_chain(&self, left: bool) -> Option<[NodeId; 3]> {
+        let b = if left {
+            [HumanBone::LeftUpperArm, HumanBone::LeftLowerArm, HumanBone::LeftHand]
+        } else {
+            [HumanBone::RightUpperArm, HumanBone::RightLowerArm, HumanBone::RightHand]
+        };
+        Some([self.raw_bone(b[0])?, self.raw_bone(b[1])?, self.raw_bone(b[2])?])
+    }
+
     /// Drop CPU copies of textures and geometry once they are on the GPU.
     pub fn release_cpu_data(&mut self) {
         self.vrm.model.release_images();
         self.vrm.model.release_meshes();
     }
+}
+
+/// Two-bone IK: swing the arm `[upper, lower, hand]` so the hand reaches `target` (world),
+/// blended over the animated pose by `weight` (Desktop Mate's `ArmIK` hand-follows-cursor).
+///
+/// The elbow keeps its current bend plane: first the elbow angle is set so the
+/// shoulder–hand distance matches the target's (law of cosines), then the whole arm is
+/// turned at the shoulder to point the hand at the target.
+pub fn reach(scene: &mut vrm::scene::Scene, [a, b, c]: [NodeId; 3], target: Vec3, weight: f32) {
+    if weight <= 1e-3 {
+        return;
+    }
+    scene.update_world_matrix(a, true, true);
+    let (pa, pb, pc) = (scene.world_position(a), scene.world_position(b), scene.world_position(c));
+    let (lab, lcb) = ((pb - pa).length(), (pc - pb).length());
+    if lab < 1e-4 || lcb < 1e-4 {
+        return;
+    }
+    let (la0, lb0) = (scene.nodes[a].rotation, scene.nodes[b].rotation);
+    let lat = (target - pa).length().clamp(0.01, (lab + lcb) * 0.999);
+    let angle = |u: Vec3, v: Vec3| u.normalize_or_zero().dot(v.normalize_or_zero()).clamp(-1.0, 1.0).acos();
+    let (ac, ab) = (pc - pa, pb - pa);
+    let mut axis = ac.cross(ab);
+    if axis.length_squared() < 1e-10 {
+        axis = ac.any_orthonormal_vector(); // straight arm: any bend plane
+    }
+    let axis = axis.normalize();
+    let shoulder_now = angle(ac, ab);
+    let elbow_now = angle(pa - pb, pc - pb);
+    let shoulder_want = ((lcb * lcb - lab * lab - lat * lat) / (-2.0 * lab * lat)).clamp(-1.0, 1.0).acos();
+    let elbow_want = ((lat * lat - lab * lab - lcb * lcb) / (-2.0 * lab * lcb)).clamp(-1.0, 1.0).acos();
+    let r0 = Quat::from_axis_angle(axis, shoulder_want - shoulder_now);
+    let r1 = Quat::from_axis_angle(axis, elbow_want - elbow_now);
+    // Bend (both rotations share the axis, so their order does not matter).
+    let (qa, qb) = (scene.world_rotation(a), scene.world_rotation(b));
+    scene.nodes[a].rotation = (scene.parent_world_rotation(a).inverse() * r0 * qa).normalize();
+    scene.update_world_matrix(a, false, true);
+    scene.nodes[b].rotation = (scene.parent_world_rotation(b).inverse() * r0 * r1 * qb).normalize();
+    scene.update_world_matrix(b, false, true);
+    // Aim.
+    let (from, to) = ((scene.world_position(c) - pa).normalize_or_zero(), (target - pa).normalize_or_zero());
+    if from != Vec3::ZERO && to != Vec3::ZERO {
+        let qa = scene.world_rotation(a);
+        scene.nodes[a].rotation = (scene.parent_world_rotation(a).inverse() * Quat::from_rotation_arc(from, to) * qa).normalize();
+    }
+    // Blend over the animated pose.
+    let w = weight.min(1.0);
+    scene.nodes[a].rotation = la0.slerp(scene.nodes[a].rotation, w);
+    scene.nodes[b].rotation = lb0.slerp(scene.nodes[b].rotation, w);
+    scene.update_world_matrix(a, false, true);
 }
 
 /// Rest-pose height from the feet (or the root) and hips height above the root.
@@ -313,6 +366,44 @@ impl Loader {
 
 #[cfg(test)]
 mod tests {
+    use glam::Vec3;
+    use vrm::scene::{Node, Scene};
+
+    #[test]
+    fn two_bone_ik_reaches_the_target_and_blends() {
+        // Shoulder at the origin, a slightly bent arm hanging down: 0.3 m upper arm, 0.3 m forearm.
+        let build = || {
+            let mut scene = Scene::default();
+            let a = scene.add(Node::new("upper"), None);
+            let mut lower = Node::new("lower");
+            lower.translation = Vec3::new(0.0, -0.3, 0.0);
+            let b = scene.add(lower, Some(a));
+            let mut hand = Node::new("hand");
+            hand.translation = Vec3::new(0.02, -0.3, 0.05);
+            let c = scene.add(hand, Some(b));
+            scene.update_world();
+            (scene, [a, b, c])
+        };
+        let target = Vec3::new(0.25, -0.2, 0.3);
+        let (mut scene, chain) = build();
+        super::reach(&mut scene, chain, target, 1.0);
+        scene.update_world();
+        assert!(scene.world_position(chain[2]).distance(target) < 1e-3, "hand at {}", scene.world_position(chain[2]));
+        // Out of reach: the arm points at it, fully stretched.
+        let (mut scene, chain) = build();
+        let far = Vec3::new(2.0, 0.0, 0.0);
+        super::reach(&mut scene, chain, far, 1.0);
+        scene.update_world();
+        let hand = scene.world_position(chain[2]);
+        assert!(hand.normalize().dot(far.normalize()) > 0.999 && hand.length() > 0.59, "hand at {hand}");
+        // Zero weight leaves the animated pose alone.
+        let (mut scene, chain) = build();
+        let before = scene.world_position(chain[2]);
+        super::reach(&mut scene, chain, target, 0.0);
+        scene.update_world();
+        assert!(scene.world_position(chain[2]).distance(before) < 1e-6);
+    }
+
     #[test]
     fn texture_cap_follows_on_screen_size() {
         assert_eq!(super::texture_cap(380.0), 1024);

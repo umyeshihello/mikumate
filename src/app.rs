@@ -3,11 +3,12 @@
 //! One plain struct instead of an ECS: every frame runs the same steps in a fixed order
 //! (input → commands → behaviour → physics → posing → window → hit test → render).
 
-use crate::character::{Character, Loader, bundled_animations};
+use crate::apps::Apps;
+use crate::character::{self, Character, Loader, bundled_animations};
 use crate::config::Config;
 use crate::desktop::{self, Desktop, frame_for, window_size};
 use crate::geom::Rect;
-use crate::mascot::{self, Button, Buttons, Cmd, Ctx, HitState, Mate, Say, State, size_units};
+use crate::mascot::{self, Body, Button, Buttons, Cmd, Ctx, HitState, Mate, Say, Senses, State, size_units};
 use crate::menu::{self, NativeMenu};
 use crate::platform;
 use crate::ragdoll::{self, Ragdoll};
@@ -22,6 +23,9 @@ use std::time::Instant;
 use vrm::{HumanBone, VrmAnimation};
 use winit::window::Window;
 
+/// Overlay key of the heart image (bubbles count up from 1; `u64::MAX` marks an empty slot).
+const HEART_KEY: u64 = u64::MAX - 1;
+
 pub struct App {
     pub cfg: Config,
     pub desk: Desktop,
@@ -31,6 +35,8 @@ pub struct App {
     pub cursor: Option<Vec2>,
     pub hit: HitState,
     pub mate: Mate,
+    /// Other apps' windows (platforms to sit on).
+    pub apps: Apps,
     pub rag: Ragdoll,
     pub ch: Option<Character>,
     /// Bumped on every model load (the ragdoll's captured skeleton refers to one model).
@@ -45,6 +51,7 @@ pub struct App {
     bubble: Option<(ui::Image, u64)>,
     bubble_serial: u64,
     hint: Option<ui::Image>,
+    heart: Option<ui::Image>,
     pub window: Option<Arc<Window>>,
     pub renderer: Option<Renderer>,
     menu: Option<NativeMenu>,
@@ -71,6 +78,7 @@ impl App {
             cursor: None,
             hit: HitState::default(),
             mate: Mate::default(),
+            apps: Apps::default(),
             rag: Ragdoll::default(),
             ch: None,
             generation: 0,
@@ -84,6 +92,7 @@ impl App {
             bubble: None,
             bubble_serial: 0,
             hint: None,
+            heart: None,
             window: None,
             renderer: None,
             menu: None,
@@ -152,7 +161,7 @@ impl App {
         log::info!("model loaded {} height {:.2} clips {}", ch.title, ch.height, self.anims.len());
         self.mate.hips_sit = ch.hips_rest * self.sit_ratio();
         let mut cx = Ctx { ch: &mut ch, say: &mut self.says };
-        mascot::greet(&mut cx, &mut self.mate, &self.cfg, &self.desk);
+        mascot::greet(&mut cx, &mut self.mate, &self.cfg, &self.desk, &self.apps);
         self.ch = Some(ch);
     }
 
@@ -165,6 +174,13 @@ impl App {
                     }
                 }
                 Cmd::LoadModel(path) => self.load(&path),
+                Cmd::Quit => match self.ch.as_mut() {
+                    // Jump out first; `tick` exits once she is gone.
+                    Some(ch) if !matches!(self.mate.state, State::Exit | State::Ragdoll) => {
+                        self.mate.exit(&mut Ctx { ch, say: &mut self.says });
+                    }
+                    _ => self.exit = Some(0),
+                },
                 Cmd::ConfigChanged => {
                     if let Some(ch) = &self.ch {
                         self.mate.ppm = size_units(&self.cfg, &self.desk) / ch.height;
@@ -212,6 +228,7 @@ impl App {
         self.finish_loading();
         if !test {
             self.cursor = platform::cursor();
+            self.apps.poll(elapsed, &self.desk);
         }
         if let Some(mut script) = self.script.take() {
             script.run(self, dt);
@@ -220,6 +237,7 @@ impl App {
 
         // Input.
         let size = size_units(&self.cfg, &self.desk);
+        let body = self.body();
         let mut open_menu = false;
         if let Some(ch) = self.ch.as_mut() {
             let mut cx = Ctx { ch, say: &mut self.says };
@@ -234,8 +252,7 @@ impl App {
                 &self.desk,
                 size,
             );
-            let t = f64::from(elapsed);
-            mascot::mouse_input(&mut cx, &mut self.mate, &self.buttons, t, self.cursor, &self.hit, &mut self.cmds, &mut open_menu);
+            mascot::mouse_input(&mut cx, &mut self.mate, &mut self.apps, &self.buttons, self.cursor, &body, &self.hit, &mut open_menu);
         } else if self.buttons.just_pressed(Button::Left) && self.hit.over_hint {
             self.cmds.push(Cmd::ChooseModel);
         }
@@ -244,9 +261,7 @@ impl App {
         }
         if let Some(m) = self.menu.as_ref() {
             for a in m.poll(&self.cfg) {
-                if !menu::apply(a, &mut self.cfg, &mut self.voices, &mut self.cmds) {
-                    self.exit = Some(0);
-                }
+                menu::apply(a, &mut self.cfg, &mut self.voices, &mut self.cmds);
             }
         }
         self.handle_cmds();
@@ -257,8 +272,12 @@ impl App {
             let root_y = ch.vrm.model.scene.world_position(ch.root()).y;
             let hips_y = ch.bone_world(HumanBone::Hips).map_or(self.mate.hips_rest, |h| h.y - root_y);
             let mut cx = Ctx { ch, say: &mut self.says };
-            self.mate.step(&mut cx, step, &self.cfg, &self.desk, self.cursor, hips_y);
+            let senses = Senses { cursor: self.cursor, body, hips_local_y: hips_y };
+            self.mate.step(&mut cx, step, &self.cfg, &self.desk, &self.apps, &senses);
             ragdoll::simulate(dt, &self.desk, size, self.cursor, &mut self.rag, &mut self.mate);
+        }
+        if self.mate.quit {
+            self.exit = Some(0);
         }
 
         // Lines: bubble and voice.
@@ -280,12 +299,14 @@ impl App {
         if let Some(ch) = self.ch.as_mut() {
             let ppm = self.mate.ppm;
             ch.set_transform(
-                Vec3::new(self.mate.p.x / ppm, self.mate.p.y / ppm, 0.0),
+                Vec3::new(self.mate.p.x / ppm, (self.mate.p.y - self.mate.sit_drop) / ppm, 0.0),
                 Quat::from_rotation_y(self.mate.facing) * Quat::from_rotation_z(self.mate.tilt),
             );
-            // The eyes follow the cursor; it sits 1.2 m "in front of the screen".
+            // The eyes follow the cursor; it sits 1.2 m "in front of the screen", or close
+            // to her face while she reaches for it (Desktop Mate's look target at -1.5/-0.3).
+            let lean = self.mate.reach[0].max(self.mate.reach[1]);
             if let Some(c) = self.cursor {
-                ch.gaze = Some(Vec3::new(c.x / ppm, -c.y / ppm, 1.2));
+                ch.gaze = Some(Vec3::new(c.x / ppm, -c.y / ppm, 1.2 - 0.9 * lean));
             }
             ch.head_weight = self.mate.look_weight;
             for (name, w) in self.mate.expression_weights(step) {
@@ -293,7 +314,18 @@ impl App {
             }
             let (rag, generation) = (&self.rag, self.generation);
             let root = ch.root();
-            ch.update(dt.min(0.1), |scene| rag.apply_pose(generation, root, scene));
+            // Hands reach for the cursor: a little in front of the shoulder.
+            let arms = [ch.arm_chain(false), ch.arm_chain(true)];
+            let (weights, target) = (self.mate.reach, self.mate.reach_target / ppm);
+            ch.update(dt.min(0.1), |scene| {
+                rag.apply_pose(generation, root, scene);
+                for (chain, w) in arms.into_iter().zip(weights) {
+                    if let Some(chain) = chain {
+                        let z = scene.world_position(chain[0]).z + 0.3;
+                        character::reach(scene, chain, Vec3::new(target.x, target.y, z), w);
+                    }
+                }
+            });
         }
 
         // Window follows her; camera covers the window.
@@ -353,8 +385,25 @@ impl App {
             });
         }
 
+        // Hearts from head pats: float up and fade.
+        if !self.mate.hearts.is_empty() && self.heart.is_none() {
+            self.heart = ui::heart(self.desk.primary().scale_factor);
+        }
+        if let Some(img) = &self.heart {
+            for &(age, at) in &self.mate.hearts {
+                let local = (Vec2::new(at.x, -at.y - age * 60.0 * self.desk.unit()) - r.min) * k;
+                let (w, h) = img.logical_size();
+                overlays.push(OverlayDraw {
+                    image: img,
+                    key: HEART_KEY,
+                    ndc: to_ndc(local.x - img.anchor.0, local.y - img.anchor.1, w, h),
+                    opacity: (1.4 - age).clamp(0.0, 1.0),
+                });
+            }
+        }
+
         // Click-through except over her (or the hint).
-        let over = self.mate.state == State::Held
+        let over = self.mate.state == State::Dragged
             || self.mate.press.is_some()
             || ragdoll::holding(&self.rag)
             || self.hit.over_char
@@ -376,6 +425,14 @@ impl App {
             }
         }
         self.buttons.end_frame();
+    }
+
+    /// Head and hands in desktop units (y up), from the last posed frame.
+    fn body(&self) -> Body {
+        let Some(ch) = &self.ch else { return Body::default() };
+        let ppm = self.mate.ppm;
+        let at = |b| ch.bone_world(b).map(|v| Vec2::new(v.x, v.y) * ppm);
+        Body { head: at(HumanBone::Head), hands: [at(HumanBone::RightHand), at(HumanBone::LeftHand)] }
     }
 
     fn raw_handle(&self) -> Option<raw_window_handle::RawWindowHandle> {

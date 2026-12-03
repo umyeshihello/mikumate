@@ -3,7 +3,7 @@
 //! Every display (and its taskbar/Dock work area) is known in one global desktop space
 //! (see `platform.rs`); behaviour runs in that space with y up. The overlay window is just
 //! big enough for her and her speech bubble and is moved with her every frame, so she can
-//! walk on any display's taskbar and be dragged across displays, whatever their layout.
+//! sit on any display's taskbar and be dragged across displays, whatever their layout.
 //! The camera renders exactly the desktop rectangle the window covers.
 
 use crate::config::Config;
@@ -66,12 +66,16 @@ impl Desktop {
         best.0
     }
 
-    /// Displays `a` and `b` touch side by side, so she can walk from one to the other.
+    /// The left (or right) edge of display `i` is an outer edge of the desktop: no other
+    /// display continues past it (she can hide behind it).
     #[must_use]
-    pub fn adjacent(&self, a: usize, b: usize) -> bool {
-        let (ra, rb) = (self.displays[a].rect, self.displays[b].rect);
-        let touching = (ra.max.x - rb.min.x).abs() < 2.0 || (rb.max.x - ra.min.x).abs() < 2.0;
-        touching && ra.min.y < rb.max.y && rb.min.y < ra.max.y
+    pub fn outer_edge(&self, i: usize, left: bool) -> bool {
+        let r = self.displays[i].rect;
+        let x = if left { r.min.x } else { r.max.x };
+        !self.displays.iter().enumerate().any(|(j, o)| {
+            let other = if left { o.rect.max.x } else { o.rect.min.x };
+            j != i && (other - x).abs() < 2.0 && o.rect.min.y < r.max.y && r.min.y < o.rect.max.y
+        })
     }
 
     /// Where she can be, for physics: every display's work area in y-up desktop units,
@@ -125,7 +129,8 @@ pub fn window_size(s: f32, unit: f32) -> Vec2 {
 #[must_use]
 pub fn frame_for(mate: &Mate, model_ready: bool, size: Vec2, desk: &Desktop) -> Rect {
     let min = if model_ready {
-        Vec2::new(mate.p.x - size.x / 2.0, -mate.p.y + size.y * 0.15 - size.y)
+        // Around the body: lowered below the edge she sits on, so dangling legs show.
+        Vec2::new(mate.p.x - size.x / 2.0, -(mate.p.y - mate.sit_drop) + size.y * 0.15 - size.y)
     } else {
         desk.primary().rect.center() - size / 2.0
     };
@@ -175,14 +180,15 @@ mod tests {
         assert!((desk.ground(1) + 1224.0).abs() < 1e-3);
         assert_eq!(desk.at(Vec2::new(2000.0, 300.0)), Some(1));
         assert_eq!(desk.at(Vec2::new(2000.0, 100.0)), None, "gap above the lower display");
-        assert!(desk.adjacent(0, 1) && desk.adjacent(1, 0));
-        assert!(!desk.adjacent(0, 2), "stacked vertically: reachable by dragging only");
+        assert!(desk.outer_edge(0, true) && !desk.outer_edge(0, false), "right edge of the primary continues into display 2");
+        assert!(desk.outer_edge(1, false) && !desk.outer_edge(1, true));
     }
 
     #[test]
     fn window_follows_the_feet() {
         let desk = Desktop { displays: vec![d(0.0, 0.0, 1920.0, 1080.0, 40.0)] };
-        let mate = Mate { p: Vec2::new(1000.0, -1040.0), ..Mate::default() };
+        let mut mate = Mate::default();
+        mate.p = Vec2::new(1000.0, -1040.0);
         let size = window_size(380.0, 1.0);
         let r = frame_for(&mate, true, size, &desk);
         assert!((r.center().x - 1000.0).abs() < 1.0);
