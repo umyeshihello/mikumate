@@ -35,7 +35,7 @@ const HEAD_SMOOTHING: f32 = 6.0;
 pub struct Character {
     pub vrm: Vrm,
     pub mixer: Mixer,
-    clips: HashMap<&'static str, usize>,
+    clips: HashMap<&'static str, Vec<usize>>,
     pub title: String,
     /// Model height in metres (bind-pose bounding box, from the feet).
     pub height: f32,
@@ -62,7 +62,7 @@ impl Character {
         let mut clips = HashMap::new();
         let mut mixer = Mixer::default();
         for (key, a) in anims {
-            clips.insert(*key, mixer.clips.len());
+            clips.entry(*key).or_insert_with(Vec::new).push(mixer.clips.len());
             mixer.clips.push(Clip::new(a, &vrm));
         }
         let (height, hips_rest) = measure(&vrm);
@@ -87,16 +87,11 @@ impl Character {
         self.clips.contains_key(clip)
     }
 
-    #[must_use]
-    pub fn duration(&self, clip: &str) -> Option<f32> {
-        self.clips.get(clip).map(|&i| self.mixer.clips[i].duration)
-    }
-
-    /// Cross-fade to a clip.
-    pub fn play(&mut self, clip: &str, once: bool, fade: f32) -> bool {
-        let Some(&i) = self.clips.get(clip) else { return false };
+    /// Cross-fade to one of the clips named `clip` (picked at random); returns its duration.
+    pub fn play(&mut self, clip: &str, once: bool, fade: f32) -> Option<f32> {
+        let i = crate::mascot::pick(self.clips.get(clip)?.as_slice());
         self.mixer.play(i, !once, fade);
-        true
+        Some(self.mixer.clips[i].duration)
     }
 
     #[must_use]

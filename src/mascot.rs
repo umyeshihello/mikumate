@@ -134,11 +134,16 @@ const HIDE_TIME: f32 = 3.0;
 /// Sitting reactions have no clip of their own (only expressions): this long.
 const SIT_REACTION: f32 = 2.2;
 
-const STAND_IDLES: [&str; 3] = ["idle", "idle2", "catwalk"];
-const PICKED_STANDING: [&str; 4] = ["wave", "happy", "bashful", "bow"];
-const STROKED_STANDING: &str = "happy";
-const DANGLE: &str = "bashful";
+/// Cross-fade time into and out of a seated loop.
+const SIT_FADE: f32 = 0.6;
+
+const STAND_IDLES: [&str; 2] = ["idle", "catwalk"];
+/// Reactions (`CharaData` roles); each falls back to `MikuMate`'s own clips.
+const PICKED: [&str; 4] = ["picked", "happy", "bashful", "bow"];
+const STROKED: [&str; 2] = ["stroked", "happy"];
+const DANGLE: [&str; 2] = ["dangle", "bashful"];
 const SIT: &str = "sit";
+const SEATED: [&str; 3] = [SIT, "picked_sit", "stroked_sit"];
 const DANCES: [&str; 3] = ["samba", "wavedance", "uprock"];
 const EXPRESSIONS: [&str; 5] = ["happy", "relaxed", "surprised", "sad", "angry"];
 
@@ -167,6 +172,10 @@ pub struct Mate {
     pub model_height: f32,
     pub hips_rest: f32,
     pub hips_sit: f32,
+    /// The sit clips are seated loops (cross-fade in and out) rather than a sit-down motion.
+    pub sit_pose: bool,
+    /// Length of the clip started last.
+    clip_len: f32,
     /// How far the body is lowered below `p` so she sits on the edge with legs dangling.
     pub sit_drop: f32,
     pub current: &'static str,
@@ -226,6 +235,8 @@ impl Default for Mate {
             model_height: 1.5,
             hips_rest: 0.9,
             hips_sit: 0.5,
+            sit_pose: false,
+            clip_len: 0.0,
             sit_drop: 0.0,
             current: "",
             bubble_t: 0.0,
@@ -344,7 +355,7 @@ impl Mate {
         self.state_time = 0.0;
     }
 
-    /// Start a clip.
+    /// Start a clip (one of the clips with that name, at random).
     pub fn play(&mut self, cx: &mut Ctx<'_>, name: &'static str, once: bool, fade: f32) -> bool {
         if !cx.ch.has(name) {
             return false;
@@ -352,9 +363,33 @@ impl Mate {
         if self.current == name && !once {
             return true;
         }
-        cx.ch.play(name, once, fade);
+        let Some(len) = cx.ch.play(name, once, fade) else { return false };
         self.current = name;
+        self.clip_len = len;
         true
+    }
+
+    /// Play the first of `names` the character has.
+    fn play_first(&mut self, cx: &mut Ctx<'_>, names: &[&'static str], once: bool, fade: f32) -> bool {
+        names.iter().any(|&n| self.play(cx, n, once, fade))
+    }
+
+    fn dangle(&mut self, cx: &mut Ctx<'_>) {
+        self.play_first(cx, &DANGLE, false, 0.3);
+    }
+
+    /// Sitting (or reacting while seated): the body is lowered onto the edge.
+    #[must_use]
+    pub fn seated(&self) -> bool {
+        SEATED.contains(&self.current)
+    }
+
+    /// Start sitting: cross-fade into a seated loop, or play the sit-down clip.
+    fn sit_clip(&mut self, cx: &mut Ctx<'_>) -> bool {
+        if self.current == SIT {
+            return true;
+        }
+        if self.sit_pose { self.play(cx, SIT, false, SIT_FADE) } else { self.play(cx, SIT, true, 0.5) }
     }
 
     pub fn say(cx: &mut Ctx<'_>, cat: &str) {
@@ -389,7 +424,7 @@ impl Mate {
         self.arm_ik = false;
         self.look_ik = false;
         self.facing_goal = 0.0;
-        self.play(cx, DANGLE, false, 0.2);
+        self.dangle(cx);
         self.expr = expr(&[("happy", 0.8)]);
     }
 
@@ -410,7 +445,7 @@ impl Mate {
     pub fn sit(&mut self, cx: &mut Ctx<'_>) {
         self.set_state(State::Sit);
         self.facing_goal = 0.0;
-        if self.current != SIT && !self.play(cx, SIT, true, 0.5) {
+        if !self.sit_clip(cx) {
             self.play(cx, STAND_IDLES[0], false, 0.5);
         }
         self.idle_t = 0.0;
@@ -422,20 +457,29 @@ impl Mate {
     /// `PickedState`: a reaction (`clip`: a menu emote instead of a random one), then
     /// back to Sit/Stand with the hands allowed to reach for 10 s.
     pub fn picked(&mut self, cx: &mut Ctx<'_>, clip: Option<&'static str>) {
-        let sitting = self.place == PlaceType::WindowTop && self.current == SIT;
+        let sitting = self.place == PlaceType::WindowTop && self.seated();
         self.set_state(State::Picked);
         self.arm_ik = false;
         self.look_ik = false;
         if sitting && clip.is_none() {
-            // No sitting reaction clip: keep the pose and react with the face.
-            self.react_left = SIT_REACTION;
+            // The seated reaction, or (models without one) just the face.
+            self.react_left = if self.play(cx, "picked_sit", true, 0.5) { self.clip_len } else { SIT_REACTION };
             self.expr = expr(&[("happy", 0.9)]);
-        } else {
-            let name = clip.unwrap_or_else(|| pick(&PICKED_STANDING));
+        } else if let Some(name) = clip {
             let dance = DANCES.contains(&name);
-            self.play(cx, name, !dance, 0.5);
-            self.react_left = if dance { 12.0 } else { cx.ch.duration(name).unwrap_or(2.0) };
+            let ok = self.play(cx, name, !dance, 0.5);
+            self.react_left = if dance {
+                12.0
+            } else if ok {
+                self.clip_len
+            } else {
+                2.0
+            };
             self.expr = expr(&[("happy", if name == "flip" { 1.0 } else { 0.8 })]);
+        } else {
+            let ok = self.play_first(cx, &PICKED, true, 0.5);
+            self.react_left = if ok { self.clip_len } else { 2.0 };
+            self.expr = expr(&[("happy", 0.8)]);
         }
         if clip.is_none() {
             Self::say(cx, "click");
@@ -446,16 +490,12 @@ impl Mate {
 
     /// `StrokedState`: the pat reaction, then back to Sit/Stand.
     fn stroked(&mut self, cx: &mut Ctx<'_>) {
-        let sitting = self.place == PlaceType::WindowTop && self.current == SIT;
+        let sitting = self.place == PlaceType::WindowTop && self.seated();
         self.set_state(State::Stroked);
         self.arm_ik = false;
         self.look_ik = false;
-        if sitting {
-            self.react_left = SIT_REACTION;
-        } else {
-            self.play(cx, STROKED_STANDING, true, 0.5);
-            self.react_left = cx.ch.duration(STROKED_STANDING).unwrap_or(2.0);
-        }
+        let ok = if sitting { self.play(cx, "stroked_sit", true, 0.5) } else { self.play_first(cx, &STROKED, true, 0.5) };
+        self.react_left = if ok { self.clip_len } else { SIT_REACTION };
         self.expr = expr(&[("happy", 1.0)]);
         Self::say(cx, "pat");
     }
@@ -481,8 +521,8 @@ impl Mate {
         self.arm_ik = false;
         self.look_ik = false;
         self.hop = None;
-        if self.place == PlaceType::None || self.current != SIT {
-            self.play(cx, DANGLE, false, 0.5);
+        if self.place == PlaceType::None || !self.seated() {
+            self.dangle(cx);
         }
         if by_head {
             self.expr = expr(&[("surprised", 0.6), ("angry", 0.4)]);
@@ -524,7 +564,7 @@ impl Mate {
         self.set_state(State::JumpWindow);
         self.arm_ik = false;
         self.look_ik = false;
-        self.play(cx, DANGLE, false, 0.3);
+        self.dangle(cx);
         self.expr = expr(&[("happy", 0.6)]);
         if rnd() < 0.5 {
             Self::say(cx, "hop");
@@ -537,7 +577,7 @@ impl Mate {
         self.appear_from = self.p;
         self.arm_ik = false;
         self.look_ik = false;
-        self.play(cx, DANGLE, false, 0.2);
+        self.dangle(cx);
         self.expr = expr(&[("happy", 0.7)]);
         Self::say(cx, "bye");
     }
@@ -639,6 +679,14 @@ impl Mate {
             State::Sit => {
                 self.follow(apps, desk);
                 self.pat(cx, dt, c, &s.body);
+                self.idle_t += dt;
+                if self.sit_pose && self.idle_t > IDLE_LOOP && self.state == State::Sit && self.current == SIT {
+                    // Another seated loop (`SitState` re-rolls its random sitting clip).
+                    self.idle_t = 0.0;
+                    if let Some(len) = cx.ch.play(SIT, false, SIT_FADE) {
+                        self.clip_len = len;
+                    }
+                }
                 if self.state == State::Sit
                     && cfg.windows
                     && let Some((id, a)) = self.jump_target(apps, c)
@@ -697,7 +745,7 @@ impl Mate {
         }
 
         self.sit_drop = 0.0;
-        if self.current == SIT && matches!(self.state, State::Sit | State::Picked | State::Stroked | State::Dragged) {
+        if self.seated() && matches!(self.state, State::Sit | State::Picked | State::Stroked | State::Dragged) {
             let f = ((self.hips_rest - s.hips_local_y) / (self.hips_rest - self.hips_sit).max(0.05)).clamp(0.0, 1.0);
             self.sit_drop = f * (self.hips_sit - 0.06).max(0.0) * self.ppm;
         }
@@ -779,11 +827,11 @@ impl Mate {
         if (place, spot) != before {
             match place {
                 PlaceType::None => {
-                    self.play(cx, DANGLE, false, 0.5);
+                    self.dangle(cx);
                 }
                 PlaceType::WindowTop => {
-                    if self.current != SIT {
-                        self.play(cx, SIT, true, 0.5);
+                    if !self.seated() {
+                        self.sit_clip(cx);
                     }
                 }
                 PlaceType::LeftEdge | PlaceType::RightEdge => {
