@@ -14,13 +14,14 @@ First launch asks for a .vrm file (VRM 0.x and VRM 1.0 both work). Or drop one i
 
 Controls
 - Hover her: the window becomes clickable only over her body, the rest of the screen stays click-through.
-- She jumps in onto your taskbar/Dock and sits on its edge. She stays wherever you put her.
+- She jumps in onto your taskbar/Dock and sits on its edge.
 - Drag her by the head or by the body. While you drag, she snaps onto things under her feet:
   - the top edge of a window or a taskbar: let go and she sits there, legs dangling. When the
-    window moves she rides along; maximize or close it and she moves to the taskbar;
+    window moves she rides along; maximize, minimize or close it and she falls off;
   - the outer left/right edge of your screens: let go and she hides behind it. Move the cursor to
     that edge and she peeks out and waves; move it away and she ducks back;
-  - anywhere else: she just stands there.
+  - anywhere else: she falls. Throw her and she bounces off the outer edges of your screens.
+    She lands on a window she falls onto (and sits on it) or on the taskbar/Dock below her.
 - Sitting on a window: click another window with the cursor over it and she hops across to it.
 - Click her: a reaction (wave / happy / bashful / bow; while sitting, a smile).
 - Pat her head: stroke the cursor back and forth over it. Every 10 strokes, a heart.

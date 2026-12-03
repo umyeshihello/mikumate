@@ -17,7 +17,7 @@ location; 1.x lives in git history (tag `v1.0.1`). The end-user guide is `packag
 | `src/app.rs` | App state and the per-frame update, in a fixed order |
 | `src/render.rs`, `src/shaders/` | `wgpu` renderer: GPU skinning, morph targets, MToon + outlines, overlays, hit-test patch, screenshots |
 | `src/character.rs` | Background model loading, clips, head turn, expressions, two-bone arm IK |
-| `src/mascot.rs` | Behaviour: a port of Desktop Mate's state machine (stand, sit on windows/taskbars, drag with snapping, picked, head pats, hop between windows, hide at screen edges, jump in/out) and mouse interaction |
+| `src/mascot.rs` | Behaviour: a port of Desktop Mate's state machine (stand, sit on windows/taskbars, drag with snapping, gravity, picked, head pats, hop between windows, hide at screen edges, jump in/out) and mouse interaction |
 | `src/apps.rs` | Other apps' windows (front to back, maximized, last activated) as platforms to sit on |
 | `src/hit.rs` | Pixel-exact click-through hit test (64×64 patch under the cursor, read back asynchronously) |
 | `src/ragdoll.rs` | Middle-click ragdoll: Verlet joints, display "rooms" as walls/floors/ceilings |

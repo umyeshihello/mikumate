@@ -226,7 +226,7 @@ impl Ragdoll {
         let links = build_links(&x, ppm);
 
         // Keep the momentum she had (thrown/falling), plus a nudge so she crumples.
-        let v = if mate.state == State::Dragged { mate.vel.extend(0.0) } else { Vec3::ZERO };
+        let v = if matches!(mate.state, State::Dragged | State::Fall) { mate.vel.extend(0.0) } else { Vec3::ZERO };
         let h = 1.0 / RATE;
         let mut prev = x;
         for (i, p) in prev.iter_mut().enumerate() {
@@ -434,8 +434,7 @@ pub fn enter(cx: &mut Ctx<'_>, generation: u32, rag: &mut Ragdoll, mate: &mut Ma
     true
 }
 
-/// Get back up: blend to the animation and stand where the hips are (on the taskbar if
-/// she lies on it).
+/// Get back up: blend to the animation, and fall or stand up from where the hips are.
 pub fn release(rag: &mut Ragdoll, mate: &mut Mate, desk: &Desktop, cx: &mut Ctx<'_>) {
     rag.active = false;
     rag.grabbed = None;
@@ -446,12 +445,14 @@ pub fn release(rag: &mut Ragdoll, mate: &mut Mate, desk: &Desktop, cx: &mut Ctx<
     mate.facing = 0.0;
     mate.facing_goal = 0.0;
     let ground = desk.ground(desk.ground_display(mate.p.x, -mate.p.y));
-    if mate.p.y < ground + 0.15 * mate.ppm {
+    if mate.p.y > ground + 0.15 * mate.ppm {
+        mate.fall(cx);
+    } else {
         mate.p.y = ground;
+        mate.stand(cx);
+        mate.expr = [("happy", 0.6)].into_iter().collect();
+        Mate::say(cx, "getup");
     }
-    mate.stand(cx);
-    mate.expr = [("happy", 0.6)].into_iter().collect();
-    Mate::say(cx, "getup");
 }
 
 /// Run the simulation and keep the window around her.

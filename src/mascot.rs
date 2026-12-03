@@ -1,11 +1,12 @@
 //! The mascot's behaviour: a port of Desktop Mate's character state machine
 //! (`MainManager` + `KStateMachine<MainManager>`), with `MikuMate`'s lines and voices.
 //!
-//! She never wanders and there is no gravity: she stays where you put her. Dragging her
-//! snaps her onto the top edge of a window or a taskbar (she sits there and rides along
-//! when the window moves), or onto the outer left/right edge of a display (she hides
-//! behind it and peeks out when the cursor comes to that edge); anywhere else she just
-//! stands. Clicking her plays a reaction; patting her head ten times makes her happy;
+//! She never wanders off on her own. Dragging her snaps her onto the top edge of a window
+//! or a taskbar (she sits there and rides along when the window moves), or onto the outer
+//! left/right edge of a display (she hides behind it and peeks out when the cursor comes
+//! to that edge). Let go anywhere else (or throw her) and she falls (`MikuMate`'s gravity,
+//! not Desktop Mate's): she bounces off the outer screen edges and lands on a window top
+//! she falls onto (and sits) or on the taskbar (and stands). Clicking her plays a reaction; patting her head ten times makes her happy;
 //! after either, her hand reaches for the cursor when it hovers over it. Activating
 //! another window while the cursor is over it makes her hop across from the window she
 //! sits on.
@@ -74,6 +75,8 @@ pub enum State {
     SideHide,
     /// Jumping out before quitting.
     Exit,
+    /// Falling (let go in mid-air, thrown, or her window went away).
+    Fall,
     /// Limp physics body, see `ragdoll.rs`.
     Ragdoll,
 }
@@ -81,7 +84,7 @@ pub enum State {
 /// Where she is attached (Desktop Mate's `PlaceType`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlaceType {
-    /// Free-standing anywhere on the desktop.
+    /// Free: standing on the ground, or falling.
     None,
     /// Sitting on a window's (or taskbar's) top edge.
     WindowTop,
@@ -539,8 +542,9 @@ impl Mate {
         self.tilt = 0.0;
         match self.place {
             PlaceType::None => {
-                self.stand(cx);
-                Self::say(cx, "drop");
+                let thrown = self.vel * 0.35;
+                self.fall(cx);
+                self.vel = thrown;
             }
             PlaceType::WindowTop => {
                 self.sit(cx);
@@ -556,6 +560,18 @@ impl Mate {
                 self.expr = expr(&[("happy", 0.4)]);
             }
         }
+    }
+
+    /// Fall from where she is (keeps `vel`).
+    pub fn fall(&mut self, cx: &mut Ctx<'_>) {
+        self.set_state(State::Fall);
+        self.place = PlaceType::None;
+        self.spot = None;
+        self.hop = None;
+        self.arm_ik = false;
+        self.look_ik = false;
+        self.dangle(cx);
+        self.expr = expr(&[("surprised", 0.7)]);
     }
 
     /// `JumpWindowState`: jump out, land on the new window at the cursor, sit.
@@ -605,25 +621,22 @@ impl Mate {
 
     // --- per frame ---------------------------------------------------------------------
 
-    /// `FoliowWindow`: stay on the anchor point of the spot. A maximized window cannot be
-    /// sat on: she moves to the taskbar (at 85% of its width, as Desktop Mate does); a
-    /// window that closes or minimizes drops her onto the taskbar below her.
-    fn follow(&mut self, apps: &Apps, desk: &Desktop) {
-        let Some(sp) = self.spot else { return };
-        if let Spot::Window(id) = sp {
-            let gone = apps.get(id).is_none_or(|w| w.maximized);
-            if gone {
-                let i = desk.ground_display(self.p.x, -self.p.y);
-                let maximized = apps.get(id).is_some();
-                self.spot = Some(Spot::Taskbar(i));
-                let r = desk.displays[i].work;
-                let x = if maximized { 0.85 } else { ((self.p.x - r.min.x) / r.width().max(1.0)).clamp(0.05, 0.95) };
-                self.anchor = Vec2::new(x, 0.0);
-            }
+    /// `FoliowWindow`: stay on the anchor point of the spot. When the window cannot be sat
+    /// on any more (closed, minimized, maximized) she falls off it (Desktop Mate moves her
+    /// to the taskbar instead). Returns `false` if she fell.
+    fn follow(&mut self, cx: &mut Ctx<'_>, apps: &Apps, desk: &Desktop) -> bool {
+        let Some(sp) = self.spot else { return true };
+        if let Spot::Window(id) = sp
+            && apps.get(id).is_none_or(|w| w.maximized)
+        {
+            self.vel = Vec2::ZERO;
+            self.fall(cx);
+            return false;
         }
-        if let Some(p) = self.spot.and_then(|s| spot_point(s, self.anchor, apps, desk)) {
+        if let Some(p) = spot_point(sp, self.anchor, apps, desk) {
             self.p = p;
         }
+        true
     }
 
     /// `GetJumpToWindow`: the window to hop to — the one activated last, if it is not the
@@ -669,6 +682,11 @@ impl Mate {
                 }
             }
             State::Stand => {
+                // Standing in mid-air (a display changed, a reaction ended up there): fall.
+                if self.p.y > desk.ground(desk.ground_display(self.p.x, -self.p.y)) + 2.0 {
+                    self.vel = Vec2::ZERO;
+                    return self.fall(cx);
+                }
                 self.pat(cx, dt, c, &s.body);
                 self.idle_t += dt;
                 if self.idle_t > IDLE_LOOP && self.state == State::Stand {
@@ -677,7 +695,9 @@ impl Mate {
                 }
             }
             State::Sit => {
-                self.follow(apps, desk);
+                if !self.follow(cx, apps, desk) {
+                    return;
+                }
                 self.pat(cx, dt, c, &s.body);
                 self.idle_t += dt;
                 if self.sit_pose && self.idle_t > IDLE_LOOP && self.state == State::Sit && self.current == SIT {
@@ -695,7 +715,9 @@ impl Mate {
                 }
             }
             State::Picked | State::Stroked => {
-                self.follow(apps, desk);
+                if !self.follow(cx, apps, desk) {
+                    return;
+                }
                 if self.state == State::Stroked {
                     self.pat(cx, dt, c, &s.body);
                 }
@@ -714,9 +736,9 @@ impl Mate {
             State::JumpWindow => {
                 let Some((to, anchor, from)) = self.hop else { return self.stand(cx) };
                 let Some(target) = spot_point(to, anchor, apps, desk) else {
-                    // The window went away mid-jump: land where she is.
-                    self.hop = None;
-                    return self.stand(cx);
+                    // The window went away mid-jump: fall from where she is.
+                    self.vel = Vec2::ZERO;
+                    return self.fall(cx);
                 };
                 let f = (self.state_time / HOP_TIME).min(1.0);
                 let ease = f * f * (3.0 - 2.0 * f);
@@ -733,6 +755,7 @@ impl Mate {
                 }
             }
             State::SideHide => self.side_hide(cx, dt, desk, apps, c, size),
+            State::Fall => self.falling(cx, dt, cfg, desk, apps, size),
             State::Exit => {
                 let f = (self.state_time / EXIT_TIME).min(1.0);
                 let crouch = if f < 0.25 { -f * 0.1 } else { (f - 0.25) * (f - 0.25) * 4.0 };
@@ -843,10 +866,61 @@ impl Mate {
         self.tilt += (sway - self.tilt) * (dt * 6.0).min(1.0);
     }
 
+    /// Gravity, walls and ceilings at the outer screen edges (bounce), and landing: on a
+    /// window's top edge she falls through from above (she sits on it), else on the
+    /// taskbar of the display below her (she stands).
+    #[allow(clippy::too_many_arguments)]
+    fn falling(&mut self, cx: &mut Ctx<'_>, dt: f32, cfg: &Config, desk: &Desktop, apps: &Apps, size: f32) {
+        let prev = self.p.y;
+        self.vel.y -= 9.8 * self.ppm * dt;
+        self.vel.x *= 0.4f32.powf(dt);
+        self.p += self.vel * dt;
+        self.tilt *= 0.05f32.powf(dt);
+        let centre = self.p + Vec2::new(0.0, size * 0.5);
+        if let Some(q) = Desktop::confine(&desk.rooms(size * 0.2, size * 0.5), centre) {
+            if (q.x - centre.x).abs() > f32::EPSILON {
+                self.p.x = q.x;
+                self.vel.x = -self.vel.x * 0.45;
+            }
+            if q.y < centre.y {
+                self.p.y = q.y - size * 0.5;
+                self.vel.y = -self.vel.y.abs() * 0.3;
+            }
+        }
+        let ground = desk.ground(desk.ground_display(self.p.x, -self.p.y));
+        let mut window: Option<(u64, f32, Rect)> = None;
+        if cfg.windows {
+            for w in &apps.list {
+                let top = -w.rect.min.y;
+                let crossed = top <= prev + 0.5 && top >= self.p.y && top > ground;
+                if crossed && !w.maximized && apps.edge_visible(w.id, self.p.x) && window.is_none_or(|(_, t, _)| top > t) {
+                    window = Some((w.id, top, w.rect));
+                }
+            }
+        }
+        if let Some((id, top, r)) = window {
+            self.p.y = top;
+            self.vel = Vec2::ZERO;
+            self.tilt = 0.0;
+            self.place = PlaceType::WindowTop;
+            self.spot = Some(Spot::Window(id));
+            self.anchor = Vec2::new((self.p.x - r.min.x) / r.width().max(1.0), 0.0);
+            self.sit(cx);
+            Self::say(cx, "sit");
+        } else if self.p.y <= ground {
+            self.p.y = ground;
+            self.vel = Vec2::ZERO;
+            self.tilt = 0.0;
+            self.stand(cx);
+            self.expr = expr(&[("happy", 0.8)]);
+            Self::say(cx, "drop");
+        }
+    }
+
     /// `SideHideState.OnUpdate`: peek out while the cursor is at her edge, duck back
     /// behind it once it leaves (each for at least 3 s).
     fn side_hide(&mut self, cx: &mut Ctx<'_>, dt: f32, desk: &Desktop, apps: &Apps, c: Option<Vec2>, size: f32) {
-        self.follow(apps, desk);
+        self.follow(cx, apps, desk);
         let edge = self.p.x;
         let side = if self.place == PlaceType::LeftEdge { -1.0 } else { 1.0 };
         let on_display = |c: Vec2| desk.at(Vec2::new(c.x, -c.y)).is_some();
@@ -1031,7 +1105,10 @@ pub fn mouse_input(
     if buttons.just_pressed(Button::Right) && hit.over_char {
         *open_menu = true;
     }
-    let can_drag = matches!(mate.state, State::Appearance | State::Stand | State::Sit | State::Picked | State::Stroked | State::SideHide);
+    let can_drag = matches!(
+        mate.state,
+        State::Appearance | State::Stand | State::Sit | State::Picked | State::Stroked | State::SideHide | State::Fall
+    );
     if !can_drag && mate.state != State::Dragged {
         mate.press = None;
         return; // jumping, exiting, or limp (`ragdoll::input` owns the left button then)

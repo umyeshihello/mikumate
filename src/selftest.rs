@@ -157,18 +157,23 @@ impl Script {
             }
             8 => {
                 let a = apps.get(1).map_or(d0, |w| w.rect);
-                *cursor = Some(Vec2::new(a.center().x, a.min.y - mate.grab.y));
+                // Above window A, out of snapping range: let go and she falls onto it.
+                *cursor = Some(Vec2::new(a.center().x, a.min.y - mate.grab.y - size * 0.6));
                 1.5
             }
             9 => {
-                shot = Some("04-dragged-over-window");
+                shot = Some("04-dragged-above-window");
                 log::info!("drag preview: place {:?} spot {:?}", mate.place, mate.spot);
                 mate.drop_now(&mut cx);
                 *cursor = Some(d0.center());
                 3.5
             }
+            10 if waiting(mate.state != State::Fall, &mut script.tries) => {
+                script.wait = 0.2;
+                return;
+            }
             10 => {
-                shot = Some("05-sitting-on-window");
+                shot = Some("05-fell-onto-window");
                 log::info!("dropped: state {:?} spot {:?} p {:.0} {:.0}", mate.state, mate.spot, mate.p.x, mate.p.y);
                 apps.set(fake_windows(d0, Vec2::new(120.0, -80.0)).to_vec(), Some(1), &desk);
                 1.0
@@ -288,9 +293,14 @@ impl Script {
                 apps.set(vec![(2, work)], Some(2), &desk);
                 1.5
             }
+            22 if waiting(mate.state != State::Fall, &mut script.tries) => {
+                script.wait = 0.5;
+                return;
+            }
             22 => {
-                shot = Some("13-maximized-moved-to-taskbar");
-                log::info!("maximized: spot {:?} place {:?} p {:.0} {:.0}", mate.spot, mate.place, mate.p.x, mate.p.y);
+                shot = Some("13-maximized-fell-to-taskbar");
+                let ground = desk.ground(desk.ground_display(mate.p.x, -mate.p.y));
+                log::info!("maximized: state {:?} spot {:?} p {:.0} {:.0} (ground {ground:.0})", mate.state, mate.spot, mate.p.x, mate.p.y);
                 apps.set(Vec::new(), None, &desk);
                 if desk.displays.len() < 2 {
                     script.step = 24;
@@ -304,15 +314,19 @@ impl Script {
                 *cursor = Some(d1.min + d1.size() * Vec2::new(0.5, 0.4));
                 1.5
             }
-            24 => {
+            24 if mate.state == State::Dragged => {
                 mate.drop_now(&mut cx);
-                shot = Some("14-standing-on-display-2");
-                log::info!(
-                    "display 2: state {:?} place {:?} at display {:?}",
-                    mate.state,
-                    mate.place,
-                    desk.at(down(mate.p)).map(|i| i + 1)
-                );
+                script.wait = 0.3;
+                return;
+            }
+            24 if waiting(mate.state != State::Fall, &mut script.tries) => {
+                script.wait = 0.5;
+                return;
+            }
+            24 => {
+                shot = Some("14-fell-onto-display-2");
+                let on = desk.ground_display(mate.p.x, -mate.p.y);
+                log::info!("display 2: state {:?} on display {} y {:.0} ground {:.0}", mate.state, on + 1, mate.p.y, desk.ground(on));
                 1.0
             }
             // Ragdoll: middle-click, collapse, dangle by a joint, fling, get up.
