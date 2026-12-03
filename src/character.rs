@@ -9,7 +9,7 @@ use glam::{EulerRot, Quat, Vec3};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
-use vrm::scene::NodeId;
+use vrm::scene::{NodeId, Scene};
 use vrm::{Clip, HumanBone, MetaVersion, Mixer, Vrm, VrmAnimation};
 
 /// Every bundled clip, parsed once.
@@ -51,6 +51,7 @@ pub struct Character {
     pub head_weight: f32,
     /// World point the eyes and head look at.
     pub gaze: Option<Vec3>,
+    skirt: Option<Skirt>,
 }
 
 impl Character {
@@ -66,6 +67,7 @@ impl Character {
             mixer.clips.push(Clip::new(a, &vrm));
         }
         let (height, hips_rest) = measure(&vrm);
+        let skirt = Skirt::new(&vrm);
         Self {
             vrm,
             mixer,
@@ -79,6 +81,7 @@ impl Character {
             head_pitch: 0.0,
             head_weight: 0.0,
             gaze: None,
+            skirt,
         }
     }
 
@@ -131,7 +134,7 @@ impl Character {
 
     /// Run animation and physics for one frame. `after_humanoid` may override raw bones
     /// (ragdoll) after the animation and before constraints, look-at and spring bones.
-    pub fn update(&mut self, dt: f32, after_humanoid: impl FnOnce(&mut vrm::scene::Scene)) {
+    pub fn update(&mut self, dt: f32, after_humanoid: impl FnOnce(&mut Scene)) {
         self.mixer.advance(dt);
         self.mixer.apply(&mut self.vrm);
         self.turn_head(dt);
@@ -143,7 +146,11 @@ impl Character {
         after_humanoid(&mut self.vrm.model.scene);
         self.vrm.humanoid.auto_update_human_bones = false;
         self.vrm.update(dt);
-        self.vrm.model.scene.update_world();
+        let scene = &mut self.vrm.model.scene;
+        scene.update_world();
+        if let Some(skirt) = &self.skirt {
+            skirt.update(scene);
+        }
     }
 
     /// Turn the normalized head toward `gaze`, on top of the animation.
@@ -186,13 +193,73 @@ impl Character {
     }
 }
 
+/// Miku's skirt has radial bone chains under the waist. The VRM export has no
+/// cloth simulation for them, so lift each panel over the thighs as they bend.
+struct Skirt {
+    root: NodeId,
+    legs: [[NodeId; 2]; 2],
+    panels: Vec<(NodeId, Quat, Vec3)>,
+}
+
+impl Skirt {
+    fn new(vrm: &Vrm) -> Option<Self> {
+        use HumanBone::{LeftLowerLeg, LeftUpperLeg, RightLowerLeg, RightUpperLeg};
+        let scene = &vrm.model.scene;
+        let root = scene.nodes.iter().position(|node| node.name == "Skirt_Root")?;
+        let bone = |b| vrm.humanoid.raw_node(b);
+        let legs = [[bone(LeftUpperLeg)?, bone(LeftLowerLeg)?], [bone(RightUpperLeg)?, bone(RightLowerLeg)?]];
+        let panels: Vec<_> = scene.nodes[root]
+            .children
+            .iter()
+            .filter_map(|&id| {
+                let node = &scene.nodes[id];
+                let radial = Vec3::new(node.translation.x, 0.0, node.translation.z).try_normalize()?;
+                node.name.starts_with("Acs_Skirt_").then_some((id, node.rotation, radial))
+            })
+            .collect();
+        if panels.is_empty()
+            || vrm.spring_bones.as_ref().is_some_and(|springs| {
+                let skirt_nodes = scene.subtree(root);
+                springs.joints.iter().any(|joint| skirt_nodes.contains(&joint.bone))
+            })
+        {
+            return None;
+        }
+        Some(Self { root, legs, panels })
+    }
+
+    fn update(&self, scene: &mut Scene) {
+        let to_skirt = scene.nodes[self.root].world.inverse();
+        let legs = self.legs.map(|[thigh, knee]| {
+            let thigh = to_skirt.transform_point3(scene.world_position(thigh));
+            let knee = to_skirt.transform_point3(scene.world_position(knee));
+            let upper_leg = knee - thigh;
+            let bend = upper_leg.x.hypot(upper_leg.z).atan2(-upper_leg.y);
+            // The waistband starts above the hips, so keep some downward drape
+            // even when the thighs are horizontal.
+            let lift = (bend - 32.0_f32.to_radians()).clamp(0.0, 70.0_f32.to_radians());
+            let under_hem = thigh.lerp(knee, 0.45);
+            let direction = Vec3::new(under_hem.x, 0.0, under_hem.z).normalize_or_zero();
+            (direction, lift)
+        });
+        for &(id, rest, radial) in &self.panels {
+            let lift = legs.iter().fold(0.0_f32, |lift, &(direction, angle)| {
+                let t = (radial.dot(direction) / 0.75).clamp(0.0, 1.0);
+                lift.max(angle * t * t * (3.0 - 2.0 * t))
+            });
+            scene.nodes[id].rotation = Quat::from_axis_angle(radial.cross(Vec3::Y), lift) * rest;
+        }
+        scene.update_world_matrix(self.root, false, true);
+    }
+}
+
 /// Two-bone IK: swing the arm `[upper, lower, hand]` so the hand reaches `target` (world),
 /// blended over the animated pose by `weight` (Desktop Mate's `ArmIK` hand-follows-cursor).
 ///
 /// The elbow keeps its current bend plane: first the elbow angle is set so the
 /// shoulder–hand distance matches the target's (law of cosines), then the whole arm is
 /// turned at the shoulder to point the hand at the target.
-pub fn reach(scene: &mut vrm::scene::Scene, [a, b, c]: [NodeId; 3], target: Vec3, weight: f32) {
+pub fn reach(scene: &mut Scene, [a, b, c]: [NodeId; 3], target: Vec3, weight: f32) {
     if weight <= 1e-3 {
         return;
     }
@@ -361,8 +428,49 @@ impl Loader {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec3;
+    use glam::{Quat, Vec3};
     use vrm::scene::{Node, Scene};
+
+    #[test]
+    fn skirt_follows_bent_thighs_and_returns_to_rest() {
+        let mut scene = Scene::default();
+        let hips = scene.add(Node::new("hips"), None);
+        scene.nodes[hips].rotation = Quat::from_rotation_y(1.0);
+        let root = scene.add(Node::new("skirt"), Some(hips));
+        let front = scene.add(Node::new("front panel"), Some(root));
+        let back = scene.add(Node::new("back panel"), Some(root));
+        scene.nodes[front].translation = 0.1 * Vec3::Z;
+        scene.nodes[back].translation = -0.1 * Vec3::Z;
+        let rest = Quat::from_rotation_x(-0.2);
+        scene.nodes[front].rotation = rest;
+        let hem = scene.add(Node::new("front hem"), Some(front));
+        scene.nodes[hem].translation = -0.18 * Vec3::Y;
+        let legs = [-0.08, 0.08].map(|x| {
+            let thigh = scene.add(Node::new("thigh"), Some(hips));
+            scene.nodes[thigh].translation = Vec3::new(x, -0.1, 0.0);
+            let knee = scene.add(Node::new("knee"), Some(thigh));
+            scene.nodes[knee].translation = -0.36 * Vec3::Y;
+            [thigh, knee]
+        });
+        let skirt = super::Skirt { root, legs, panels: vec![(front, rest, Vec3::Z), (back, Quat::IDENTITY, Vec3::NEG_Z)] };
+        scene.update_world();
+        let standing = scene.world_position(hem);
+
+        for [thigh, _] in legs {
+            scene.nodes[thigh].rotation = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        }
+        scene.update_world();
+        skirt.update(&mut scene);
+        assert!(scene.world_position(hem).y > standing.y + 0.08);
+        assert!(scene.nodes[back].rotation.abs_diff_eq(Quat::IDENTITY, 1e-6));
+
+        for [thigh, _] in legs {
+            scene.nodes[thigh].rotation = Quat::IDENTITY;
+        }
+        scene.update_world();
+        skirt.update(&mut scene);
+        assert!(scene.world_position(hem).abs_diff_eq(standing, 1e-6));
+    }
 
     #[test]
     fn two_bone_ik_reaches_the_target_and_blends() {
